@@ -1,10 +1,15 @@
 # syntax=docker/dockerfile:1
 
+# Base images are pinned by the digest of their multi-platform index, so a
+# rebuild gets exactly the scanned packages. Raise a digest deliberately (and
+# scan the result) when the base image publishes security fixes.
+# python:3.12-slim = Python 3.12.16 on Debian 13.8 (trixie).
+
 # ---- builder: resolve and install dependencies into an isolated venv ----
-FROM python:3.12-slim AS builder
+FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 
 # Pinned uv release so dependency resolution is reproducible across rebuilds.
-COPY --from=ghcr.io/astral-sh/uv:0.9.24 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.9.24@sha256:816fdce3387ed2142e37d2e56e1b1b97ccc1ea87731ba199dc8a25c04e4997c5 /uv /usr/local/bin/uv
 
 # UV_LINK_MODE=copy avoids hardlink warnings when the cache and target differ.
 # UV_PYTHON_DOWNLOADS=never forces use of the interpreter from the base image.
@@ -23,7 +28,7 @@ COPY src/pyproject.toml src/uv.lock ./
 RUN uv sync --frozen --no-dev
 
 # ---- runtime: minimal image with just the venv and the application code ----
-FROM python:3.12-slim AS runtime
+FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
 
 # PATH puts the venv first; the two PYTHON* vars keep the container quiet and
 # stateless (no .pyc files, unbuffered stdout for predictable log capture).
@@ -31,16 +36,36 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH"
 
+# Debian security fixes the base image does not carry yet, each raised to
+# exactly the fixed version (nothing else is upgraded):
+#   libzstd1 1.5.7+dfsg-1+deb13u1  CVE-2026-124851
+# Drop a line once the python:3.12-slim base ships the version itself.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libzstd1=1.5.7+dfsg-1+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # The MCP server needs no root capabilities; run it as an unprivileged user.
-RUN groupadd --system app \
-    && useradd --system --gid app --home-dir /app --shell /usr/sbin/nologin app
+# uid and gid stay 999, the ids the system account had before, and USER names
+# them as numbers so a runtime can tell that the user is not root.
+RUN groupadd --system --gid 999 app \
+    && useradd --system --uid 999 --gid app --home-dir /app --shell /usr/sbin/nologin app
 
 WORKDIR /app
 
 COPY --from=builder /opt/venv /opt/venv
 COPY src/ /app/
 
-USER app
+USER 999:999
+
+# Release builds set these from the release (docker/metadata-action); a local
+# build carries the version of this tree.
+LABEL org.opencontainers.image.title="paperless-mcp-rbac" \
+      org.opencontainers.image.description="FastMCP server exposing Paperless-ngx with OIDC-based per-user authentication" \
+      org.opencontainers.image.version="0.2.0" \
+      org.opencontainers.image.source="https://github.com/Fidonis/paperless-mcp-rbac" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.vendor="Fidonis"
 
 # streamable-http transport default port (see MCP_PORT in docker/.env.example).
 EXPOSE 8000

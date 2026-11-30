@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _SRC_DIR = Path(__file__).resolve().parent
@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     paperless_username_claim: str = "preferred_username"
     paperless_http_timeout: float = Field(default=30.0, gt=0)
     paperless_max_download_bytes: int = Field(default=10_485_760, gt=0)  # 10 MiB
+    # File holding the secret of a gate in front of Paperless. When set, every
+    # request to PAPERLESS_URL carries it in X-Papaia-Gate, read anew from the
+    # file for each request so that a rotated secret applies at once. Unset:
+    # no gate header (a Paperless reached directly or through an own proxy).
+    paperless_gate_secret_file: str | None = None
 
     # MCP server
     mcp_host: str = "0.0.0.0"
@@ -38,6 +43,14 @@ class Settings(BaseSettings):
 
     # Logging
     log_level: str = "INFO"
+
+    @field_validator("paperless_gate_secret_file")
+    @classmethod
+    def _empty_means_unset(cls, value: str | None) -> str | None:
+        # Compose renders an unset variable as an empty string.
+        if value is None or not value.strip():
+            return None
+        return value
 
 
 @lru_cache(maxsize=1)

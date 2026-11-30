@@ -1,10 +1,21 @@
-"""MCP tool definitions backed by Paperless-ngx REST API calls."""
+"""MCP tool definitions backed by Paperless-ngx REST API calls.
+
+Every tool is an operation of the catalog entry ``paperless.documents``
+(:mod:`mcp_app.operations`): its input schema is the declared one and is
+checked before the tool runs. The tools act as the person in the token; the
+standard operations ``describe_access`` and ``check_access`` answer with that
+person's own rights (:mod:`mcp_app.access`).
+"""
 from __future__ import annotations
 
 import base64
 import logging
-from typing import Any
+import re
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+from typing import Any, Literal
 
+import httpx
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_request
@@ -12,18 +23,26 @@ from fastmcp.server.dependencies import get_http_request
 from auth.models import OIDCClaims
 from config import Settings
 from paperless import api
-from paperless.client import paperless_client
+from paperless.client import CORRELATION_HEADER, paperless_client
+from paperless.gate import GateSecret
 
+from . import access
 from .middleware import STATE_CLAIMS
+from .operations import OPERATIONS, declared_tool
 
 logger = logging.getLogger(__name__)
+
+# The form papaia.audit/1 accepts; anything else is not passed on.
+_CORRELATION_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 def _clamp_page_size(page_size: int) -> int:
     return min(max(page_size, 1), 100)
 
 
-def register_tools(mcp: FastMCP, settings: Settings) -> None:
+def register_tools(
+    mcp: FastMCP, settings: Settings, gate_secret: GateSecret | None = None
+) -> None:
     """Attach all Paperless-backed tools to the FastMCP instance."""
 
     paperless_url = settings.paperless_url
@@ -31,11 +50,22 @@ def register_tools(mcp: FastMCP, settings: Settings) -> None:
     http_timeout = settings.paperless_http_timeout
     max_download_bytes = settings.paperless_max_download_bytes
 
+    def client() -> AbstractAsyncContextManager[httpx.AsyncClient]:
+        """A client acting as the caller, with the gate secret when one is configured."""
+        claims = _require_claims()
+        return paperless_client(
+            paperless_url,
+            claims.preferred_username,  # type: ignore[arg-type]  # checked by _require_claims
+            remote_user_header=remote_user_header,
+            http_timeout=http_timeout,
+            gate_secret=gate_secret,
+            correlation_id=_correlation_id(),
+        )
+
     # ---------------------------------------------------------------------------
     # Read tools
     # ---------------------------------------------------------------------------
 
-    @mcp.tool
     async def search_documents(
         query: str | None = None,
         page: int = 1,
@@ -45,129 +75,67 @@ def register_tools(mcp: FastMCP, settings: Settings) -> None:
         """Search documents in Paperless-ngx.
 
         Returns only documents the authenticated user has access to.
-        ``page_size`` is clamped to 100.
+        ``page_size`` is at most 100.
         """
-        page_size = _clamp_page_size(page_size)
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.search_documents(
-                client, query=query, page=page, page_size=page_size, ordering=ordering
+        async with client() as c:
+            return await api.search_documents(  # type: ignore[no-any-return]
+                c, query=query, page=page, page_size=_clamp_page_size(page_size), ordering=ordering
             )
 
-    @mcp.tool
     async def get_document(id: int) -> dict[str, Any]:
         """Retrieve a single document by ID."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.get_document(client, id)
+        async with client() as c:
+            return await api.get_document(c, id)  # type: ignore[no-any-return]
 
-    @mcp.tool
     async def get_document_metadata(id: int) -> dict[str, Any]:
         """Retrieve metadata for a single document."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.get_document_metadata(client, id)
+        async with client() as c:
+            return await api.get_document_metadata(c, id)  # type: ignore[no-any-return]
 
-    @mcp.tool
     async def get_document_content(id: int) -> dict[str, Any]:
         """Return the OCR-extracted text of a document.
 
         Preferred over ``download_document`` for LLM use: returns plain text
         rather than the binary file.
         """
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.get_document_content(client, id)
+        async with client() as c:
+            return await api.get_document_content(c, id)  # type: ignore[no-any-return]
 
-    @mcp.tool
     async def download_document(id: int) -> dict[str, Any]:
-        """Download the original document file (size-capped).
+        """Download the original document file (size-capped), base64-encoded.
 
         Response size is capped at the server's ``PAPERLESS_MAX_DOWNLOAD_BYTES``
         limit. Use ``get_document_content`` for OCR text instead.
         """
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.download_document(client, id, max_download_bytes)
+        async with client() as c:
+            return await api.download_document(c, id, max_download_bytes)  # type: ignore[no-any-return]
 
-    @mcp.tool
     async def list_tags() -> dict[str, Any]:
         """List all tags visible to the authenticated user."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.list_tags(client)
+        async with client() as c:
+            return await api.list_tags(c)  # type: ignore[no-any-return]
 
-    @mcp.tool
     async def list_correspondents() -> dict[str, Any]:
         """List all correspondents visible to the authenticated user."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.list_correspondents(client)
+        async with client() as c:
+            return await api.list_correspondents(c)  # type: ignore[no-any-return]
 
-    @mcp.tool
     async def list_document_types() -> dict[str, Any]:
         """List all document types visible to the authenticated user."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.list_document_types(client)
+        async with client() as c:
+            return await api.list_document_types(c)  # type: ignore[no-any-return]
 
-    @mcp.tool
     async def get_notes(id: int) -> dict[str, Any]:
         """List notes attached to a document."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.get_notes(client, id)
+        async with client() as c:
+            notes = await api.get_notes(c, id)
+        # Paperless answers with a list; a tool result is an object.
+        return notes if isinstance(notes, dict) else {"id": id, "notes": notes}
 
     # ---------------------------------------------------------------------------
     # Write tools — all permission-checked by Paperless; 403 → ToolError
     # ---------------------------------------------------------------------------
 
-    @mcp.tool
     async def upload_document(
         file_base64: str,
         filename: str,
@@ -180,22 +148,16 @@ def register_tools(mcp: FastMCP, settings: Settings) -> None:
         """Upload a document to Paperless-ngx.
 
         ``file_base64`` must be a standard base64-encoded string of the file
-        contents. ``created`` should be an ISO-8601 date string if provided.
+        contents. ``created`` is a date (YYYY-MM-DD) if provided.
         """
         try:
             file_bytes = base64.b64decode(file_base64, validate=True)
         except Exception as exc:
             raise ToolError("file_base64 is not valid base64") from exc
 
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.upload_document(
-                client,
+        async with client() as c:
+            result = await api.upload_document(
+                c,
                 file_bytes=file_bytes,
                 filename=filename,
                 title=title,
@@ -204,8 +166,9 @@ def register_tools(mcp: FastMCP, settings: Settings) -> None:
                 tags=tags,
                 created=created,
             )
+        # Paperless answers with the id of the consumption task as a string.
+        return result if isinstance(result, dict) else {"task_id": result}
 
-    @mcp.tool
     async def update_document(
         id: int,
         title: str | None = None,
@@ -220,15 +183,9 @@ def register_tools(mcp: FastMCP, settings: Settings) -> None:
         Only the provided fields are updated (PATCH semantics). Paperless
         enforces edit permissions; insufficient rights return a ToolError.
         """
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.update_document(
-                client,
+        async with client() as c:
+            return await api.update_document(  # type: ignore[no-any-return]
+                c,
                 id,
                 title=title,
                 tags=tags,
@@ -238,53 +195,77 @@ def register_tools(mcp: FastMCP, settings: Settings) -> None:
                 custom_fields=custom_fields,
             )
 
-    @mcp.tool
     async def delete_document(id: int) -> dict[str, Any]:
-        """Delete a document. Requires delete permission in Paperless."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.delete_document(client, id)
+        """Delete a document. Requires delete permission in Paperless.
 
-    @mcp.tool
+        Callers confirm the right with ``check_access`` (right ``delete``) first.
+        """
+        async with client() as c:
+            return await api.delete_document(c, id)  # type: ignore[no-any-return]
+
     async def add_note(id: int, note: str) -> dict[str, Any]:
         """Add a note to a document."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.add_note(client, id, note)
+        async with client() as c:
+            notes = await api.add_note(c, id, note)
+        # Paperless answers with the document's notes as a list.
+        return notes if isinstance(notes, dict) else {"id": id, "notes": notes}
 
-    @mcp.tool
     async def create_tag(name: str, color: str | None = None) -> dict[str, Any]:
-        """Create a new tag. ``color`` should be a hex color string (e.g. ``#ff0000``)."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.create_tag(client, name=name, color=color)
+        """Create a new tag. ``color`` is a hex color string (e.g. ``#ff0000``)."""
+        async with client() as c:
+            return await api.create_tag(c, name=name, color=color)  # type: ignore[no-any-return]
 
-    @mcp.tool
     async def create_correspondent(name: str) -> dict[str, Any]:
         """Create a new correspondent."""
-        claims = _require_claims()
-        async with paperless_client(
-            paperless_url,
-            claims.preferred_username,  # type: ignore[arg-type]
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-        ) as client:
-            return await api.create_correspondent(client, name=name)
+        async with client() as c:
+            return await api.create_correspondent(c, name=name)  # type: ignore[no-any-return]
+
+    # ---------------------------------------------------------------------------
+    # Standard operations: the caller's own rights, ids and rights only
+    # ---------------------------------------------------------------------------
+
+    async def describe_access() -> dict[str, Any]:
+        """Describe your own rights in Paperless: per kind of object (document, tag,
+        correspondent) the ids you may read, write or delete. Ids and rights only,
+        never titles or content; at most 500 objects per kind, newest documents first.
+        """
+        async with client() as c:
+            return await access.describe_access(c)
+
+    async def check_access(
+        resources: list[int], right: Literal["read", "write", "delete"]
+    ) -> dict[str, Any]:
+        """Check one right on up to 100 documents by id: allowed or not for each, in
+        the asked order. A document you cannot see is not allowed, whether it exists
+        or not; no titles or content.
+        """
+        async with client() as c:
+            return await access.check_access(c, resources, right)
+
+    tools: list[Callable[..., Any]] = [
+        search_documents,
+        get_document,
+        get_document_metadata,
+        get_document_content,
+        download_document,
+        list_tags,
+        list_correspondents,
+        list_document_types,
+        get_notes,
+        upload_document,
+        update_document,
+        delete_document,
+        add_note,
+        create_tag,
+        create_correspondent,
+        describe_access,
+        check_access,
+    ]
+    missing = set(OPERATIONS) - {fn.__name__ for fn in tools}
+    if missing:  # pragma: no cover - a declared operation without a tool is a bug
+        raise RuntimeError(f"declared operations without a tool: {sorted(missing)}")
+    for fn in tools:
+        mcp.add_tool(declared_tool(fn))
 
 
 # ---------------------------------------------------------------------------
@@ -300,3 +281,11 @@ def _require_claims() -> OIDCClaims:
         logger.error("Tool invoked without valid OIDC claims in scope state")
         raise ToolError("authentication required")
     return claims
+
+
+def _correlation_id() -> str | None:
+    """The caller's X-Papaia-Correlation-Id, passed on to Paperless when well-formed."""
+    value = get_http_request().headers.get(CORRELATION_HEADER)
+    if value and _CORRELATION_ID.fullmatch(value):
+        return value
+    return None
