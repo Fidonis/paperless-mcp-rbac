@@ -25,8 +25,10 @@ no admin credentials, no server-side access filters.
    (signature, expiry, audience, issuer).
 3. `preferred_username` is extracted from the validated claims. A missing or empty claim
    results in a 403.
-4. Each MCP tool opens a short-lived `httpx` client with
-   `X-Papaia-Remote-User: <username>` set on every request.
+4. Each MCP tool checks its arguments against the declared input schema, then opens a
+   short-lived `httpx` client with `X-Papaia-Remote-User: <username>` set on every request
+   (and `X-Papaia-Gate: <secret>` when a gate secret is configured, see
+   [Gate in front of Paperless](#gate-in-front-of-paperless-optional)).
 5. Paperless-ngx enforces its full permission model (ownership, sharing, group rights,
    view vs. edit) on the incoming request.
 6. 403 / 404 responses from Paperless are mapped to a `ToolError`.
@@ -50,12 +52,16 @@ src/                       # uv project: the FastMCP server
     models.py              # OIDCClaims
     oidc.py                # JWKS-based OIDC token validator
   paperless/
-    client.py              # per-request httpx.AsyncClient with remote-user header
+    client.py              # per-request httpx.AsyncClient with remote-user (and gate) header
+    gate.py                # gate secret file, read anew for every request
     api.py                 # typed REST wrappers + error mapping
   mcp_app/                 # named `mcp_app` to avoid shadowing the installed `mcp` SDK
     server.py              # FastMCP instance + Starlette app wiring
     middleware.py          # ASGI auth middleware: validate OIDC, attach claims
-    tools.py               # MCP tools (read + write)
+    operations.json        # declared operations: names, effects, input schemas
+    operations.py          # declared tools: schema check before every call
+    access.py              # describe_access / check_access: the caller's own rights
+    tools.py               # MCP tools (read + write + standard operations)
 
 docker/
   Dockerfile               # multi-stage uv-builder → python:3.12-slim
@@ -63,7 +69,11 @@ docker/
   .env.example
 
 tests/
+  conftest.py              # the app driven over MCP (JSON-RPC over HTTP), Paperless mocked
   test_auth.py             # unit tests: OIDC claims, header construction, error mapping
+  test_gate.py             # gate secret: every request, rotation, missing/empty file
+  test_access.py           # describe_access / check_access
+  test_tools.py            # declared schemas, unchanged parameters, error mapping
 ```
 
 ## Setup
@@ -108,6 +118,7 @@ Important variables:
 | `PAPERLESS_USERNAME_CLAIM` | `preferred_username` | JWT claim used as the remote-user value |
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | HTTP timeout for Paperless calls in seconds |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | Maximum response size for `download_document` |
+| `PAPERLESS_GATE_SECRET_FILE` | — (unset) | File with the secret of a gate in front of Paperless; when set, every Paperless request carries it in `X-Papaia-Gate` |
 | `MCP_HOST` | `0.0.0.0` | Listen address |
 | `MCP_PORT` | `8000` | Listen port |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
@@ -133,6 +144,16 @@ on port 8000 with a `/health` health-check. Every variable is documented in
 
 ## Tools
 
+Every tool is an operation of the catalog entry `paperless.documents` that the papaia
+add-ons `paperless` and `paperless-connect` declare in their manifest (`exposes:`,
+schema `exposes.v1`). [`src/mcp_app/operations.json`](src/mcp_app/operations.json)
+holds those declarations: `tools/list` reports exactly their input schemas (with
+`additionalProperties: false`), and every call is checked against its schema before
+anything is sent to Paperless. A call that does not fit is answered with
+`invalid_input: <field>: <rule>`, never with the value. `null` for an optional field
+counts as left out. The MCP tool annotations follow the declared effect (`read`,
+`write`, `delete`, `check`) and retry class.
+
 ### Read tools
 
 | Tool | Paperless endpoint |
@@ -147,8 +168,10 @@ on port 8000 with a `/health` health-check. Every variable is documented in
 | `list_document_types()` | `GET /api/document_types/` |
 | `get_notes(id)` | `GET /api/documents/{id}/notes/` |
 
-`page_size` is clamped to 100. For LLM use, prefer `get_document_content` over
+`page_size` is 1 to 100. For LLM use, prefer `get_document_content` over
 `download_document` — it returns the extracted OCR text rather than the binary file.
+`download_document` returns the file as `data_base64`. `get_notes` returns
+`{id, notes}`.
 
 ### Write tools
 
@@ -163,6 +186,47 @@ a `ToolError` with the Paperless status code.
 | `add_note(id, note)` | `POST /api/documents/{id}/notes/` |
 | `create_tag(name, color?)` | `POST /api/tags/` |
 | `create_correspondent(name)` | `POST /api/correspondents/` |
+
+`upload_document` returns `{task_id}` (Paperless consumes the file in the background);
+`add_note` returns `{id, notes}`. Callers confirm the delete right with `check_access`
+before `delete_document` (the catalog marks it `server_and_check_access`).
+
+### Standard operations: your own rights
+
+`describe_access` and `check_access` answer with the rights of the person in the token,
+as Paperless decides them. They return ids and rights only, never titles, names or
+content. Paperless lists only what the person may see, so a document that does not exist
+and one the person cannot see look the same: absent, or not allowed.
+
+| Tool | Answer |
+|---|---|
+| `describe_access()` | `{scopes, as_of}`; one scope per kind (`document`, `tag`, `correspondent`) and set of rights: `{resource_type, ids_or_pattern, rights}` with the ids as strings. At most 500 objects per kind, the newest documents first. |
+| `check_access(resources, right)` | `{results}`: for 1 to 100 document ids and one right (`read`, `write`, `delete`), one `{type: "document", id, allowed}` per asked id, in the asked order. |
+
+The rights follow Paperless:
+
+- `read`: Paperless lists the object for the person (model permission "view" plus
+  ownership, no owner, or a view grant).
+- `write`: model permission "change", and the person owns the object, it has no owner,
+  or the person holds a change grant on it.
+- `delete`: model permission "delete", and the person owns the object or it has no
+  owner. Paperless grants no object-level delete through its interface; such a grant set
+  otherwise is not reported.
+
+A superuser holds every right on what it can see. Model permissions come from
+`/api/ui_settings/`, which needs "UI settings: view"; for a person without it, `write`
+and `delete` are reported as not allowed, so an answer never claims more than Paperless
+would allow.
+
+### Errors
+
+| Message | Meaning |
+|---|---|
+| `invalid_input: <field>: <rule>` | The arguments do not fit the declared input schema. |
+| `forbidden`, `not_found` | Paperless refused the request or does not show the object. |
+| `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. |
+| `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
+| `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
 
 ## Security
 
@@ -186,10 +250,43 @@ Network isolation: the MCP server reaches Paperless directly over the internal D
 network (`paperless:8000`). The MCP port must not be exposed to external traffic except
 through the OIDC-authenticated path.
 
+### Gate in front of Paperless (optional)
+
+A gate can stand between this server and Paperless, so that nothing else can send the
+remote-user header to Paperless. The papaia add-on `paperless` runs one: Paperless
+listens on its container's loopback only, and the gate (`paperless:8001`) passes a
+request only when `X-Papaia-Gate` carries the secret of one of its callers, and forwards
+`X-Papaia-Remote-User` only from this server and only for a name on its list.
+
+Point `PAPERLESS_GATE_SECRET_FILE` at the file holding this server's secret (one line of
+visible ASCII characters); in the add-on the gate writes it into a volume that is mounted
+read-only:
+
+```
+PAPERLESS_URL=http://paperless:8001
+PAPERLESS_GATE_SECRET_FILE=/run/papaia/secrets/paperless-gate/secret
+```
+
+- Every request to `PAPERLESS_URL` carries `X-Papaia-Gate: <secret>`. The client follows
+  no redirects, so the secret never leaves for another host.
+- The file is read again for every request: after a rotation (`gate.sh rotate mcp` in
+  the add-on) the next call already uses the new secret, without a restart.
+- A missing, empty or malformed file does not stop the server: it logs a warning at
+  start (the file name, never the value), `/health` stays `ok`, and every tool call
+  answers `paperless_gate_secret_unavailable` until the file is there.
+- The secret never appears in a log line, an error or a tool answer.
+- The caller's `X-Papaia-Correlation-Id` (letters, digits and `-`, at most 64) is passed
+  on to Paperless, so the gate's audit rows carry it.
+
+Leave the variable unset when Paperless is reached directly or through your own proxy
+(for example with the add-on `paperless-connect`): no gate header is sent, and the server
+works on the bearer token alone as before.
+
 ### Token handling
 
 - `/health` is open; every other path requires a valid Bearer token.
-- Token claims (including `preferred_username`) are never written to logs.
+- Token claims (including `preferred_username`) are never written to logs. Request URLs
+  to Paperless, which can carry a search text, are logged only with `LOG_LEVEL=DEBUG`.
 - The server holds no Paperless admin credentials. A missing or invalid OIDC token
   results in a 401 before any Paperless call is made.
 

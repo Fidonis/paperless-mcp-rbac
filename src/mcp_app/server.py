@@ -10,6 +10,7 @@ from starlette.responses import JSONResponse
 
 from auth.oidc import OIDCValidator
 from config import Settings
+from paperless.gate import GateSecret
 
 from .middleware import OIDCAuthMiddleware
 from .tools import register_tools
@@ -29,16 +30,25 @@ def create_app(settings: Settings) -> Starlette:
         jwks_cache_ttl=settings.oidc_jwks_cache_ttl,
     )
 
+    gate_secret: GateSecret | None = None
+    if settings.paperless_gate_secret_file:
+        gate_secret = GateSecret(settings.paperless_gate_secret_file)
+        # The gate may write the file after this server starts; until it is
+        # there, calls answer paperless_gate_secret_unavailable.
+        gate_secret.check()
+
     mcp: FastMCP = FastMCP(
         name="paperless-mcp-rbac",
         instructions=(
             "MCP server exposing Paperless-ngx via OIDC per-user authentication. "
             "Every request is forwarded to Paperless on behalf of the authenticated user; "
             "Paperless enforces its own permission model. "
-            "Requires a valid OIDC bearer token in the Authorization header."
+            "Requires a valid OIDC bearer token in the Authorization header. "
+            "describe_access and check_access tell the caller's own rights; "
+            "confirm the delete right with check_access before delete_document."
         ),
     )
-    register_tools(mcp, settings)
+    register_tools(mcp, settings, gate_secret)
 
     app: Starlette = mcp.http_app(path=settings.mcp_path, transport="streamable-http")
     app.add_route("/health", _health, methods=["GET"])

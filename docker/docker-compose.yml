@@ -15,6 +15,12 @@ services:
       # Both sides read MCP_PORT from .env so a single variable change is enough.
       - "${MCP_PORT:-8000}:${MCP_PORT:-8000}"
     restart: unless-stopped
+    # With a gate in front of Paperless, mount the DIRECTORY holding its secret
+    # read-only (a mount of the single file would keep showing the old secret
+    # after a rotation that renames a new file into place) and set
+    # PAPERLESS_GATE_SECRET_FILE=/run/papaia/secrets/paperless-gate/secret in .env:
+    # volumes:
+    #   - ./gate-secret:/run/papaia/secrets/paperless-gate:ro
     healthcheck:
       test:
         - CMD

@@ -3,18 +3,45 @@
 All functions take an ``httpx.AsyncClient`` that already has the remote-user
 header set; they never add credentials themselves. HTTP 403 and 404 are mapped
 to ``ToolError`` so MCP clients receive a structured error instead of a raw
-HTTP exception.
+HTTP exception. A 403 that a gate in front of Paperless answers because it
+does not admit the user name is mapped to ``paperless_unknown_user``.
 """
 from __future__ import annotations
 
+import base64
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
 from fastmcp.exceptions import ToolError
 
+UNKNOWN_USER = (
+    "paperless_unknown_user: the document archive does not admit this account; "
+    "ask the administration for a role of the archive"
+)
+# What the permission checks read of an object: no title, name or content.
+PERMISSION_FIELDS = "id,owner,user_can_change"
+
+
+def _raise_if_unknown_user(response: httpx.Response) -> None:
+    """Raise ``paperless_unknown_user`` for the gate's refusal of an unlisted name.
+
+    The gate answers ``403 {"error": "paperless_unknown_user"}`` before the
+    request reaches Paperless, which never sends that body itself.
+    """
+    if response.status_code != 403:
+        return
+    try:
+        body = response.json()
+    except ValueError:
+        return
+    if isinstance(body, dict) and body.get("error") == "paperless_unknown_user":
+        raise ToolError(UNKNOWN_USER)
+
 
 def _handle_response(response: httpx.Response) -> Any:
     """Check status and return parsed JSON, or raise an appropriate error."""
+    _raise_if_unknown_user(response)
     if response.status_code == 403:
         raise ToolError("forbidden")
     if response.status_code == 404:
@@ -67,6 +94,7 @@ async def download_document(
     client: httpx.AsyncClient, doc_id: int, max_bytes: int
 ) -> Any:
     response = await client.get(f"/api/documents/{doc_id}/download/")
+    _raise_if_unknown_user(response)
     if response.status_code == 403:
         raise ToolError("forbidden")
     if response.status_code == 404:
@@ -83,7 +111,7 @@ async def download_document(
         "id": doc_id,
         "content_type": content_type,
         "size": len(content),
-        "data_base64": content.hex(),
+        "data_base64": base64.b64encode(content).decode("ascii"),
     }
 
 
@@ -169,6 +197,7 @@ async def update_document(
 
 async def delete_document(client: httpx.AsyncClient, doc_id: int) -> Any:
     response = await client.delete(f"/api/documents/{doc_id}/")
+    _raise_if_unknown_user(response)
     if response.status_code == 403:
         raise ToolError("forbidden")
     if response.status_code == 404:
@@ -195,3 +224,52 @@ async def create_tag(
 async def create_correspondent(client: httpx.AsyncClient, *, name: str) -> Any:
     response = await client.post("/api/correspondents/", json={"name": name})
     return _handle_response(response)
+
+
+# ---------------------------------------------------------------------------
+# Rights of the caller (describe_access, check_access)
+# ---------------------------------------------------------------------------
+
+
+async def get_ui_settings(client: httpx.AsyncClient) -> Any:
+    """The caller's account and model permissions, or None when Paperless refuses.
+
+    ``/api/ui_settings/`` is where Paperless reports them (``user`` with ``id``
+    and ``is_superuser``, ``permissions`` as codenames). It needs the model
+    permission "UI settings: view"; an account without it gets None here.
+    """
+    response = await client.get("/api/ui_settings/")
+    _raise_if_unknown_user(response)
+    if response.status_code == 403:
+        return None
+    return _handle_response(response)
+
+
+async def list_permission_rows(
+    client: httpx.AsyncClient,
+    path: str,
+    *,
+    limit: int,
+    ids: Sequence[int] | None = None,
+    ordering: str | None = None,
+) -> list[dict[str, Any]] | None:
+    """Objects at ``path`` the caller can see, as ``id``, ``owner``, ``user_can_change``.
+
+    Paperless lists only what the caller may view, so an object that does not
+    exist and one the caller cannot see are both absent. None when Paperless
+    refuses the list altogether (no view permission for the kind).
+    """
+    params: dict[str, Any] = {"page_size": limit, "fields": PERMISSION_FIELDS}
+    if ids is not None:
+        params["id__in"] = ",".join(str(i) for i in ids)
+    if ordering:
+        params["ordering"] = ordering
+    response = await client.get(path, params=params)
+    _raise_if_unknown_user(response)
+    if response.status_code == 403:
+        return None
+    data = _handle_response(response)
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return []
+    return [row for row in results if isinstance(row, dict)]

@@ -378,6 +378,17 @@ def test_handle_response_403_raises_forbidden():
         _handle_response(_mock_response(403))
 
 
+def test_handle_response_403_unknown_user_from_the_gate():
+    content = b'{"error":"paperless_unknown_user"}'
+    with pytest.raises(ToolError, match="^paperless_unknown_user: "):
+        _handle_response(_mock_response(403, content))
+
+
+def test_handle_response_403_html_stays_forbidden():
+    with pytest.raises(ToolError, match="^forbidden$"):
+        _handle_response(_mock_response(403, b"Insufficient permissions"))
+
+
 def test_handle_response_404_raises_not_found():
     with pytest.raises(ToolError, match="not_found"):
         _handle_response(_mock_response(404))
