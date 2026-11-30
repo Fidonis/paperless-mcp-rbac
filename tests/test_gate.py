@@ -9,7 +9,6 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
-
 from conftest import PAPERLESS, SECRET, error_text, make_settings
 
 from config import Settings
