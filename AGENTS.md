@@ -39,8 +39,12 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/auth/models.py` | `OIDCClaims` Pydantic model (`sub`, `preferred_username`) |
 | `src/mcp_app/middleware.py` | `OIDCAuthMiddleware`: ASGI middleware wiring auth into every request |
 | `src/mcp_app/server.py` | `create_app()`: assembles middleware + FastMCP app |
-| `src/mcp_app/tools.py` | `register_tools()`: `@mcp.tool` decorators for all 16 tools |
-| `src/paperless/client.py` | `paperless_client()`: ephemeral `httpx.AsyncClient` factory |
+| `src/mcp_app/tools.py` | `register_tools()`: the 17 tools, each registered as its declared operation |
+| `src/mcp_app/operations.json` | The declared operations (name, effect, retry, input/output schema) of catalog entry `paperless.documents` |
+| `src/mcp_app/operations.py` | `DeclaredTool`: reports the declared input schema and checks every call against it |
+| `src/mcp_app/access.py` | `describe_access` / `check_access`: the caller's own rights (ids and rights only) |
+| `src/paperless/client.py` | `paperless_client()`: ephemeral `httpx.AsyncClient` factory (remote-user and gate header) |
+| `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
 | `src/paperless/api.py` | Typed async wrappers for the Paperless REST API |
 
 ---
@@ -83,6 +87,8 @@ cd src && uv run pytest ../tests/
 
 Tests are async (`pytest-asyncio`). HTTP calls are mocked with
 [respx](https://github.com/lundberg/respx) — do not make real network calls in tests.
+`tests/conftest.py` drives the whole app over MCP (JSON-RPC over HTTP, token check
+stubbed), so a tool test goes through schema check, middleware and error mapping.
 
 When adding a new Paperless API wrapper, add corresponding tests in `tests/` covering the
 success path, 403 (forbidden), and 404 (not found).
@@ -164,8 +170,8 @@ PRs are **squash-merged**. The PR title becomes the sole commit on `main`.
 4. **Algorithm whitelist.** Only asymmetric algorithms are accepted:
    RS256, RS384, RS512, ES256, ES384, ES512. Never widen this list to include symmetric
    (HS\*) algorithms.
-5. **No log leakage.** Token claims (`sub`, `preferred_username`, raw JWT) must never appear
-   in log output.
+5. **No log leakage.** Token claims (`sub`, `preferred_username`, raw JWT) and the gate
+   secret must never appear in log output; messages about the secret name the file only.
 6. **Pre-push audit** for changes touching secrets-adjacent files:
    ```sh
    git diff --cached | grep -iE "(password|token|secret|api[_-]?key|bearer)" || true
@@ -176,15 +182,22 @@ PRs are **squash-merged**. The PR title becomes the sole commit on `main`.
 
 ## Adding a New Tool
 
-1. Add a typed async wrapper in `src/paperless/api.py` (follow the existing pattern).
-2. Register the tool in `src/mcp_app/tools.py` with `@mcp.tool`.
-3. Acquire user claims from `request.state.oidc_claims` (injected by middleware).
-4. Use `paperless_client(paperless_url, remote_user_header, username)` as an async context
-   manager for all HTTP calls — do not reuse clients across requests.
-5. Map 403 → `ToolError("forbidden")` and 404 → `ToolError("not_found")`.
-   Unexpected status codes should propagate as exceptions.
+1. The tool must first be declared: the catalog entry `paperless.documents` of the papaia
+   add-ons lists every tool with its effect, retry class and input schema. Add the same
+   declaration to `src/mcp_app/operations.json`; `tools/list` reports that schema and
+   every call is checked against it.
+2. Add a typed async wrapper in `src/paperless/api.py` (follow the existing pattern).
+3. Add the tool function to `register_tools()` in `src/mcp_app/tools.py` and to its
+   `tools` list; it is registered with `declared_tool()` under its declared name. Its
+   parameters must accept everything the declared schema accepts.
+4. Use the `client()` helper of `register_tools()` for all HTTP calls: it acts as the
+   caller from `request.state.oidc_claims` and adds the gate secret when one is
+   configured — do not reuse clients across requests.
+5. Map 403 → `ToolError("forbidden")` and 404 → `ToolError("not_found")` (and the gate's
+   `paperless_unknown_user` through `_handle_response`). Unexpected status codes should
+   propagate as exceptions. A tool answers an object; wrap a list or a string.
 6. Write tests covering success, 403, and 404 paths.
-7. Update the tool count in `README.md` if needed.
+7. Update the tools in `README.md`.
 
 ---
 
@@ -202,6 +215,7 @@ See `src/.env.example` for the full list and descriptions.
 | `PAPERLESS_USERNAME_CLAIM` | `preferred_username` | Token claim forwarded as remote user. |
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | Seconds per Paperless request. |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | 10 MiB cap on file downloads. |
+| `PAPERLESS_GATE_SECRET_FILE` | — | Optional. Secret file of a gate in front of Paperless; sent as `X-Papaia-Gate`, read anew per request, never logged. |
 | `MCP_HOST` | `0.0.0.0` | Bind address. |
 | `MCP_PORT` | `8000` | Listen port. |
 | `LOG_LEVEL` | `INFO` | Python logging level. |

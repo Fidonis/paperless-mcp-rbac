@@ -291,6 +291,19 @@ async def test_validate_wrong_issuer(signing_key_private, signing_key_public):
 
 
 @pytest.mark.asyncio
+async def test_validate_null_issuer_in_discovery_rejected(signing_key_private, signing_key_public):
+    """issuer=None would make python-jose skip the issuer check entirely."""
+    issuer = "https://keycloak.example.com/realms/test"
+    token = _make_token(signing_key_private, iss="https://evil.example.com/realms/hack")
+    validator = _make_validator(issuer)
+    validator._get_jwks = AsyncMock(return_value=_fake_jwks(signing_key_public))
+    validator._get_discovery = AsyncMock(return_value={"issuer": None, "jwks_uri": "x"})
+
+    with pytest.raises(InvalidTokenError, match="issuer"):
+        await validator.validate(token)
+
+
+@pytest.mark.asyncio
 async def test_validate_hs256_token_rejected(signing_key_public):
     """A token signed with HS256 must be rejected even if the JWKS is mocked to allow it."""
     issuer = "https://keycloak.example.com/realms/test"
@@ -363,6 +376,17 @@ def _mock_response(status: int, content: bytes = b"{}") -> httpx.Response:
 def test_handle_response_403_raises_forbidden():
     with pytest.raises(ToolError, match="forbidden"):
         _handle_response(_mock_response(403))
+
+
+def test_handle_response_403_unknown_user_from_the_gate():
+    content = b'{"error":"paperless_unknown_user"}'
+    with pytest.raises(ToolError, match="^paperless_unknown_user: "):
+        _handle_response(_mock_response(403, content))
+
+
+def test_handle_response_403_html_stays_forbidden():
+    with pytest.raises(ToolError, match="^forbidden$"):
+        _handle_response(_mock_response(403, b"Insufficient permissions"))
 
 
 def test_handle_response_404_raises_not_found():

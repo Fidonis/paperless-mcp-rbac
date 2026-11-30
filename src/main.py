@@ -19,6 +19,11 @@ def _configure_logging(level: str) -> None:
         level=level.upper(),
         format="%(asctime)s %(levelname)-8s %(name)s - %(message)s",
     )
+    # httpx logs every request URL at INFO, and a URL to Paperless can carry a
+    # search text. Only DEBUG shows them.
+    if level.upper() != "DEBUG":
+        for name in ("httpx", "httpcore"):
+            logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def main() -> None:
