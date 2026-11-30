@@ -291,6 +291,19 @@ async def test_validate_wrong_issuer(signing_key_private, signing_key_public):
 
 
 @pytest.mark.asyncio
+async def test_validate_null_issuer_in_discovery_rejected(signing_key_private, signing_key_public):
+    """issuer=None would make python-jose skip the issuer check entirely."""
+    issuer = "https://keycloak.example.com/realms/test"
+    token = _make_token(signing_key_private, iss="https://evil.example.com/realms/hack")
+    validator = _make_validator(issuer)
+    validator._get_jwks = AsyncMock(return_value=_fake_jwks(signing_key_public))
+    validator._get_discovery = AsyncMock(return_value={"issuer": None, "jwks_uri": "x"})
+
+    with pytest.raises(InvalidTokenError, match="issuer"):
+        await validator.validate(token)
+
+
+@pytest.mark.asyncio
 async def test_validate_hs256_token_rejected(signing_key_public):
     """A token signed with HS256 must be rejected even if the JWKS is mocked to allow it."""
     issuer = "https://keycloak.example.com/realms/test"
