@@ -1,6 +1,6 @@
 [project]
 name = "paperless-mcp-rbac"
-version = "0.1.0"
+version = "0.2.0"
 description = "FastMCP server exposing Paperless-ngx with OIDC-based per-user authentication"
 readme = "../README.md"
 requires-python = ">=3.12"

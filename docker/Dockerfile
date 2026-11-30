@@ -58,6 +58,15 @@ COPY src/ /app/
 
 USER 999:999
 
+# Release builds set these from the release (docker/metadata-action); a local
+# build carries the version of this tree.
+LABEL org.opencontainers.image.title="paperless-mcp-rbac" \
+      org.opencontainers.image.description="FastMCP server exposing Paperless-ngx with OIDC-based per-user authentication" \
+      org.opencontainers.image.version="0.2.0" \
+      org.opencontainers.image.source="https://github.com/Fidonis/paperless-mcp-rbac" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.vendor="Fidonis"
+
 # streamable-http transport default port (see MCP_PORT in docker/.env.example).
 EXPOSE 8000
 
