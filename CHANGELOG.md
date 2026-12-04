@@ -12,6 +12,16 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [0.2.1] - 2026-12-04
+
+### Security
+- The image raises `libssl3t64`, `openssl` and `openssl-provider-legacy` to
+  exactly 3.5.10-1~deb13u1 (CVE-2026-107494 and CVE-2026-124709, HIGH;
+  DSA-6682-1), the fixed OpenSSL of Debian 13. The pinned `python:3.12-slim`
+  base carries 3.5.9-1~deb13u1 and no rebuilt base image exists yet. Nothing
+  else changes: the base digest, the dependencies and the `libzstd1` upgrade
+  stay as in 0.2.0.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added
@@ -65,5 +75,6 @@ based on merged pull requests; this file mirrors the published releases.
 - An OIDC discovery document whose `issuer` is `null` (or not a non-empty
   string) is refused; before, `null` turned the issuer check of the token off.
 
-[Unreleased]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.1.1...v0.2.0
