@@ -38,11 +38,17 @@ ENV PYTHONUNBUFFERED=1 \
 
 # Debian security fixes the base image does not carry yet, each raised to
 # exactly the fixed version (nothing else is upgraded):
-#   libzstd1 1.5.7+dfsg-1+deb13u1  CVE-2026-124851
+#   libzstd1                 1.5.7+dfsg-1+deb13u1  CVE-2026-124851
+#   libssl3t64               3.5.10-1~deb13u1      CVE-2026-107494, CVE-2026-124709 (DSA-6682-1)
+#   openssl                  3.5.10-1~deb13u1      CVE-2026-107494, CVE-2026-124709 (DSA-6682-1)
+#   openssl-provider-legacy  3.5.10-1~deb13u1      CVE-2026-107494, CVE-2026-124709 (DSA-6682-1)
 # Drop a line once the python:3.12-slim base ships the version itself.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade \
         libzstd1=1.5.7+dfsg-1+deb13u1 \
+        libssl3t64=3.5.10-1~deb13u1 \
+        openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 
 # The MCP server needs no root capabilities; run it as an unprivileged user.
@@ -62,7 +68,7 @@ USER 999:999
 # build carries the version of this tree.
 LABEL org.opencontainers.image.title="paperless-mcp-rbac" \
       org.opencontainers.image.description="FastMCP server exposing Paperless-ngx with OIDC-based per-user authentication" \
-      org.opencontainers.image.version="0.2.0" \
+      org.opencontainers.image.version="0.2.1" \
       org.opencontainers.image.source="https://github.com/Fidonis/paperless-mcp-rbac" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.vendor="Fidonis"

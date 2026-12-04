@@ -6,7 +6,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: ghcr.io/fidonis/paperless-mcp-rbac:0.2.0
+    image: ghcr.io/fidonis/paperless-mcp-rbac:0.2.1
     container_name: paperless-mcp-rbac-mcp
     env_file:
       - path: .env
