@@ -161,7 +161,8 @@ docker compose -f docker/docker-compose.yml up -d
 ```
 
 This builds the image from `docker/Dockerfile` and starts the `mcp-server` container
-on port 8000 with a `/health` health-check. Every variable is documented in
+on port 8000 with a `/health` health-check (`/healthz` answers the same; it is the
+path the papaia platform's `doctor` probes). Every variable is documented in
 `docker/.env.example`.
 
 ## Tools
@@ -474,7 +475,7 @@ PAPERLESS_GATE_SECRET_FILE=/run/papaia/secrets/paperless-gate/secret
 - The file is read again for every request: after a rotation (`gate.sh rotate mcp` in
   the add-on) the next call already uses the new secret, without a restart.
 - A missing, empty or malformed file does not stop the server: it logs a warning at
-  start (the file name, never the value), `/health` stays `ok`, and every tool call
+  start (the file name, never the value), `/healthz` and `/health` stay `ok`, and every tool call
   answers `paperless_gate_secret_unavailable` until the file is there.
 - The secret never appears in a log line, an error or a tool answer.
 - The caller's `X-Papaia-Correlation-Id` (letters, digits and `-`, at most 64) is passed
@@ -486,7 +487,9 @@ works on the bearer token alone as before.
 
 ### Token handling
 
-- `/health` is open; every other path requires a valid Bearer token.
+- `/healthz` and `/health` are open and answer `{"status": "ok"}` (the form `healthz.v1`
+  of the papaia platform kit) without any value of the configuration; every other path
+  requires a valid Bearer token.
 - Token claims (including `preferred_username`) are never written to logs. Request URLs
   to Paperless, which can carry a search text, are logged only with `LOG_LEVEL=DEBUG`.
 - Audit rows name the caller by the token's `sub`, never by the user name, and never

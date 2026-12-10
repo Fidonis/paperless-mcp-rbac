@@ -25,11 +25,13 @@ logger = logging.getLogger(__name__)
 
 
 async def _health(_request: Request) -> JSONResponse:
+    """The health answer in the platform kit's form ``healthz.v1``: the server runs.
+    Open (no token) and without any value of the configuration."""
     return JSONResponse({"status": "ok"})
 
 
 def create_app(settings: Settings) -> Starlette:
-    """Build the ASGI app: MCP routes + auth middleware + /health."""
+    """Build the ASGI app: MCP routes + auth middleware + /healthz and /health."""
     validator = OIDCValidator(
         issuer_url=settings.oidc_issuer_url,
         audience=settings.oidc_audience,
@@ -67,6 +69,8 @@ def create_app(settings: Settings) -> Starlette:
     register_tools(mcp, settings, gate_secret, audit_sink)
 
     app: Starlette = mcp.http_app(path=settings.mcp_path, transport="streamable-http")
+    # /healthz is what the platform's doctor probes; /health stays for existing checks.
+    app.add_route("/healthz", _health, methods=["GET"])
     app.add_route("/health", _health, methods=["GET"])
     app.add_middleware(OIDCAuthMiddleware, validator=validator)
     if audit_sink is not None:
