@@ -588,3 +588,32 @@ async def test_other_fields_need_no_retention_check(mcp_client) -> None:
     result = await _update(mcp_client, make_settings(None), title="Renamed", tags=[1], owner=2)
     assert result["structuredContent"] == {"id": 12}
     assert document.call_count == 0 and patch.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "custom_fields",
+    [
+        [{"field": 5, "value": "2099-12-31"}, {"field": 5, "value": "2000-01-01"}],
+        [{"field": 5, "value": "2000-01-01"}, {"field": 5, "value": "2099-12-31"}],
+        [{"field": 8, "value": "a"}, {"field": 8, "value": "b"}],
+        [{"field": 8, "value": "a"}, {"field": 5, "value": "2099-12-31"}, {"field": 8, "value": None}],
+    ],
+)
+@respx.mock
+async def test_a_field_given_twice_is_refused_before_paperless_is_asked(
+    mcp_client, custom_fields: list[dict[str, Any]]
+) -> None:
+    document = respx.get(DOC)
+    patch = respx.patch(DOC)
+    text = error_text(await _update(mcp_client, make_settings(None), custom_fields=custom_fields))
+    assert text == "invalid_input: custom_fields: a field is given more than once"
+    assert document.call_count == 0 and patch.call_count == 0
+
+
+@respx.mock
+async def test_a_document_carrying_the_retention_field_twice_refuses_deletion(mcp_client) -> None:
+    document = _document(custom_fields=[{"field": 5, "value": "2000-01-01"}, {"field": 5, "value": "2099-12-31"}])
+    _, _, delete = _paperless(document, fields=[RETAIN_UNTIL])
+    text = error_text(await _delete(mcp_client, make_settings(None)))
+    assert text == "retention_invalid: the custom field 'Retain until' is given more than once for document 12"
+    assert delete.call_count == 0

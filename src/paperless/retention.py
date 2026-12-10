@@ -277,14 +277,21 @@ class RetentionPolicy:
             raise RetentionError(
                 RETENTION_INVALID, f"the custom field {self.field_name!r} is not of data type date"
             )
-        dates = [_date(value) for value in values]
-        if any(d is None for d in dates):
+        if len(values) > 1:
+            # Which value Paperless keeps is not defined; no value is chosen here.
+            raise RetentionError(
+                RETENTION_INVALID,
+                f"the custom field {self.field_name!r} is given more than once for "
+                f"document {document.get('id')}",
+            )
+        until = _date(values[0])
+        if until is None:
             raise RetentionError(
                 RETENTION_INVALID,
                 f"the value of the custom field {self.field_name!r} of document "
                 f"{document.get('id')} is not a date",
             )
-        return max(d for d in dates if d is not None)
+        return until
 
     async def _field(self, client: httpx.AsyncClient) -> tuple[int, str | None] | None:
         """Id and data type of the retention field; None when Paperless has no such field."""

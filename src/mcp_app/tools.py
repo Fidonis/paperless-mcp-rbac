@@ -252,6 +252,11 @@ def register_tools(
         or bring forward the retention date is refused with
         ``retention_active``; nothing is changed.
         """
+        if custom_fields is not None:
+            ids = [item.get("field") for item in custom_fields]
+            if len(ids) != len(set(ids)):
+                # Paperless does not define which of two values it keeps.
+                raise ToolError("invalid_input: custom_fields: a field is given more than once")
         async with client() as c:
             changes: dict[str, Any] = {}
             if custom_fields is not None:

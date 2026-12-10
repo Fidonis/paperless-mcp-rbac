@@ -289,7 +289,7 @@ deleted as before. Whenever the date cannot be told for certain, the deletion is
 | Error | Cause |
 |---|---|
 | `retention_active: document <id> is kept until <date> (retention field\|table); nothing was deleted` | The retention date is today or later. |
-| `retention_invalid: …` | The field value is not a date, the retention field is not of data type date, not unique or exists only with its name in another case, the table is missing, unreadable or malformed (not YAML, a key that is not a document type id or given twice, a period that is not 1 to 200 whole years), or the table applies and the document has no usable `created` date. |
+| `retention_invalid: …` | The field value is not a date, the retention field is not of data type date, not unique or exists only with its name in another case, the document carries the retention field more than once, the table is missing, unreadable or malformed (not YAML, a key that is not a document type id or given twice, a period that is not 1 to 200 whole years), or the table applies and the document has no usable `created` date. |
 | `retention_unverifiable: …` | The document carries custom fields, but Paperless does not let the caller look up custom fields, so the retention field cannot be identified. Give the account the permission to view custom fields. |
 
 A missing, unreadable or malformed table is also logged at start (the file name and the
@@ -298,7 +298,8 @@ reason), and every deletion is refused until it is fixed.
 While a retention period runs, `update_document` refuses (`retention_active`, nothing
 changed) a change of `custom_fields` or `document_type` that would remove the retention
 date or bring it forward: clearing or emptying the retention field, an earlier date, or
-a document type with no or a shorter period. A later date is accepted. When the current
+a document type with no or a shorter period. A later date is accepted. `custom_fields` naming the same field more than once is refused
+with `invalid_input` before Paperless is asked. When the current
 or the resulting date cannot be told for certain, the change is refused with the
 `retention_invalid` / `retention_unverifiable` error as above. Tags, title, owner and
 correspondent do not take part in the retention and are not checked. A retention date
