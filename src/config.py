@@ -35,6 +35,14 @@ class Settings(BaseSettings):
     # file for each request so that a rotated secret applies at once. Unset:
     # no gate header (a Paperless reached directly or through an own proxy).
     paperless_gate_secret_file: str | None = None
+    # Retention: delete_document refuses while a document's retention date is
+    # today or later. The date comes from the custom field of this name (data
+    # type date) and, when that is empty, from the retention table: a YAML
+    # file mapping document type ids to a period in years, counted from the
+    # end of the calendar year of the document's created date. Unset table:
+    # the field alone decides.
+    paperless_retention_field: str = Field(default="Retain until", max_length=128)
+    paperless_retention_table: str | None = None
 
     # MCP server
     mcp_host: str = "0.0.0.0"
@@ -44,13 +52,19 @@ class Settings(BaseSettings):
     # Logging
     log_level: str = "INFO"
 
-    @field_validator("paperless_gate_secret_file")
+    @field_validator("paperless_gate_secret_file", "paperless_retention_table")
     @classmethod
     def _empty_means_unset(cls, value: str | None) -> str | None:
         # Compose renders an unset variable as an empty string.
         if value is None or not value.strip():
             return None
         return value
+
+    @field_validator("paperless_retention_field")
+    @classmethod
+    def _empty_means_default(cls, value: str) -> str:
+        # An unset variable rendered empty keeps the safeguard, never switches it off.
+        return value.strip() or "Retain until"
 
 
 @lru_cache(maxsize=1)

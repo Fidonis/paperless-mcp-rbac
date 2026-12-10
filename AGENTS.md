@@ -46,6 +46,7 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/paperless/client.py` | `paperless_client()`: ephemeral `httpx.AsyncClient` factory (remote-user and gate header) |
 | `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
 | `src/paperless/api.py` | Typed async wrappers for the Paperless REST API |
+| `src/paperless/retention.py` | `RetentionPolicy`: a document's retention date (custom field, retention table); fails closed |
 
 ---
 
@@ -218,6 +219,8 @@ See `src/.env.example` for the full list and descriptions.
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | Seconds per Paperless request. |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | 10 MiB cap on file downloads. |
 | `PAPERLESS_GATE_SECRET_FILE` | — | Optional. Secret file of a gate in front of Paperless; sent as `X-Papaia-Gate`, read anew per request, never logged. |
+| `PAPERLESS_RETENTION_FIELD` | `Retain until` | Custom field (date) with a document's retention date; `delete_document` refuses while it runs. Empty keeps the default. |
+| `PAPERLESS_RETENTION_TABLE` | — | Optional. YAML table document type id → years from the end of the `created` year; read anew per check; malformed refuses every deletion. |
 | `MCP_HOST` | `0.0.0.0` | Bind address. |
 | `MCP_PORT` | `8000` | Listen port. |
 | `LOG_LEVEL` | `INFO` | Python logging level. |

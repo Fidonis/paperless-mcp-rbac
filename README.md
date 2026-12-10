@@ -55,6 +55,7 @@ src/                       # uv project: the FastMCP server
     client.py              # per-request httpx.AsyncClient with remote-user (and gate) header
     gate.py                # gate secret file, read anew for every request
     api.py                 # typed REST wrappers + error mapping
+    retention.py           # retention date of a document (custom field, retention table)
   mcp_app/                 # named `mcp_app` to avoid shadowing the installed `mcp` SDK
     server.py              # FastMCP instance + Starlette app wiring
     middleware.py          # ASGI auth middleware: validate OIDC, attach claims
@@ -76,6 +77,7 @@ tests/
   test_tools.py            # declared schemas and versions, unchanged parameters, error mapping
   test_search.py           # filters of search_documents, list_custom_fields
   test_tags.py             # add_tags / remove_tags
+  test_retention.py        # retention check of delete_document, retention in get_document_metadata
 ```
 
 ## Setup
@@ -121,6 +123,8 @@ Important variables:
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | HTTP timeout for Paperless calls in seconds |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | Maximum response size for `download_document` |
 | `PAPERLESS_GATE_SECRET_FILE` | — (unset) | File with the secret of a gate in front of Paperless; when set, every Paperless request carries it in `X-Papaia-Gate` |
+| `PAPERLESS_RETENTION_FIELD` | `Retain until` | Name of the Paperless custom field (data type date) holding a document's retention date, see [Retention](#retention) |
+| `PAPERLESS_RETENTION_TABLE` | — (unset) | Optional YAML file mapping document type ids to retention periods in years, see [Retention](#retention) |
 | `MCP_HOST` | `0.0.0.0` | Listen address |
 | `MCP_PORT` | `8000` | Listen port |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
@@ -162,7 +166,7 @@ counts as left out. The MCP tool annotations follow the declared effect (`read`,
 |---|---|
 | `search_documents(query, page, page_size, ordering, correspondent, document_type, tags_all, added_after, added_before)` | `GET /api/documents/` |
 | `get_document(id)` | `GET /api/documents/{id}/` |
-| `get_document_metadata(id)` | `GET /api/documents/{id}/metadata/` |
+| `get_document_metadata(id)` | `GET /api/documents/{id}/metadata/`, plus `retention` (see [Retention](#retention)) |
 | `get_document_content(id)` | `GET /api/documents/{id}/` — returns `content` field (OCR text) |
 | `download_document(id)` | `GET /api/documents/{id}/download/` (size-capped) |
 | `list_tags()` | `GET /api/tags/` |
@@ -213,6 +217,9 @@ a `ToolError` with the Paperless status code.
 | `create_tag(name, color?)` | `POST /api/tags/` |
 | `create_correspondent(name)` | `POST /api/correspondents/` |
 
+`delete_document` is refused with `retention_active` while the document's retention
+period runs, see [Retention](#retention).
+
 `upload_document` returns `{task_id}` (Paperless consumes the file in the background);
 `add_note` returns `{id, notes}`.
 
@@ -229,6 +236,59 @@ a nested tag and removes the child tags of a removed one. The answer is
 (Paperless 3). Callers confirm the right `write` with `check_access` first, as for
 `update_document`. Callers confirm the delete right with `check_access`
 before `delete_document` (the catalog marks it `server_and_check_access`).
+
+### Retention
+
+`delete_document` refuses to delete a document whose retention period runs. The check
+runs in this server for every call, whoever calls and whatever the caller confirmed
+before; nothing is deleted when it refuses.
+
+The retention date of a document comes from:
+
+1. the Paperless custom field named `PAPERLESS_RETENTION_FIELD` (default `Retain until`,
+   data type date): its value is the last day the document is kept;
+2. when that field is empty or the document does not carry it, the retention table
+   `PAPERLESS_RETENTION_TABLE`, if one is set: the period of the document's type in whole
+   years, counted from the end of the calendar year of its `created` date. A period of 10
+   years keeps a document created on 2026-03-01 until 2036-12-31.
+
+The table is a YAML file, read again for every check, so an edit applies without a
+restart:
+
+```yaml
+# Retention periods per Paperless document type (id: years). Examples only;
+# confirm every period for your own records.
+document_types:
+  12: 10   # booking records
+  7: 6     # business letters
+```
+
+A file with comments only, or `document_types:` without entries, is an empty table.
+
+A document is kept while today (UTC) is on or before its retention date; from the day
+after, it can be deleted. A document without a date from the field or the table is
+deleted as before. Whenever the date cannot be told for certain, the deletion is refused
+(fail closed):
+
+| Error | Cause |
+|---|---|
+| `retention_active: document <id> is kept until <date> (retention field\|table); nothing was deleted` | The retention date is today or later. |
+| `retention_invalid: …` | The field value is not a date, the retention field is not of data type date or not unique, the table is missing, unreadable or malformed (not YAML, a key that is not a document type id or given twice, a period that is not 1 to 200 whole years), or the table applies and the document has no usable `created` date. |
+| `retention_unverifiable: …` | The document carries custom fields, but Paperless does not let the caller look up custom fields, so the retention field cannot be identified. Give the account the permission to view custom fields. |
+
+A missing, unreadable or malformed table is also logged at start (the file name and the
+reason), and every deletion is refused until it is fixed.
+
+`get_document_metadata` adds `retention: {until, source, active, error}`: the effective
+date (`YYYY-MM-DD` or null), where it comes from (`field` or `table`), whether
+`delete_document` refuses now, and the error code when the date cannot be told (then
+`active` is true). Both read only `id`, `document_type`, `created` and `custom_fields` of
+the document, never its content.
+
+This is a technical safeguard against early deletion through this server, not legal
+advice. Which periods apply to which records is the operator's decision; example periods
+are no warranty. Deletion in the Paperless web interface or through its API directly is
+not covered.
 
 ### Standard operations: your own rights
 
@@ -266,6 +326,8 @@ would allow.
 | `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. |
 | `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
+| `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
+| `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document` refused, see [Retention](#retention). |
 
 ## Security
 

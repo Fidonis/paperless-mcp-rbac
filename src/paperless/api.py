@@ -102,6 +102,14 @@ async def get_document(client: httpx.AsyncClient, doc_id: int) -> Any:
     return _handle_response(response)
 
 
+async def get_document_fields(
+    client: httpx.AsyncClient, doc_id: int, fields: Sequence[str]
+) -> Any:
+    """Only ``fields`` of one document, so that a check never reads its content."""
+    response = await client.get(f"/api/documents/{doc_id}/", params={"fields": ",".join(fields)})
+    return _handle_response(response)
+
+
 async def get_document_metadata(client: httpx.AsyncClient, doc_id: int) -> Any:
     response = await client.get(f"/api/documents/{doc_id}/metadata/")
     return _handle_response(response)
@@ -153,14 +161,21 @@ async def list_document_types(client: httpx.AsyncClient) -> Any:
     return _handle_response(response)
 
 
-async def list_custom_fields(
-    client: httpx.AsyncClient, *, name: str | None = None, limit: int = CUSTOM_FIELDS_MAX
-) -> Any:
-    """Custom fields the caller may view, optionally only those named ``name`` (any case)."""
-    params: dict[str, Any] = {"page_size": limit}
-    if name is not None:
-        params["name__iexact"] = name
-    response = await client.get("/api/custom_fields/", params=params)
+async def list_custom_fields(client: httpx.AsyncClient) -> Any:
+    """The custom fields the caller may view, in one page."""
+    response = await client.get("/api/custom_fields/", params={"page_size": CUSTOM_FIELDS_MAX})
+    return _handle_response(response)
+
+
+async def find_custom_fields(client: httpx.AsyncClient, *, name: str) -> Any:
+    """The custom fields named ``name`` (any case), or None when Paperless refuses the
+    caller the list of custom fields altogether."""
+    response = await client.get(
+        "/api/custom_fields/", params={"page_size": CUSTOM_FIELDS_MAX, "name__iexact": name}
+    )
+    _raise_if_unknown_user(response)
+    if response.status_code == 403:
+        return None
     return _handle_response(response)
 
 

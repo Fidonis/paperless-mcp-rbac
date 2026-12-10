@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse
 from auth.oidc import OIDCValidator
 from config import Settings
 from paperless.gate import GateSecret
+from paperless.retention import RetentionTable
 
 from .middleware import OIDCAuthMiddleware
 from .tools import register_tools
@@ -37,6 +38,10 @@ def create_app(settings: Settings) -> Starlette:
         # there, calls answer paperless_gate_secret_unavailable.
         gate_secret.check()
 
+    if settings.paperless_retention_table:
+        # A broken table refuses every deletion; say so at start, not only per call.
+        RetentionTable(settings.paperless_retention_table).check()
+
     mcp: FastMCP = FastMCP(
         name="paperless-mcp-rbac",
         instructions=(
@@ -45,7 +50,9 @@ def create_app(settings: Settings) -> Starlette:
             "Paperless enforces its own permission model. "
             "Requires a valid OIDC bearer token in the Authorization header. "
             "describe_access and check_access tell the caller's own rights; "
-            "confirm the delete right with check_access before delete_document."
+            "confirm the delete right with check_access before delete_document. "
+            "delete_document refuses while a retention period runs (retention_active); "
+            "get_document_metadata shows the retention date."
         ),
     )
     register_tools(mcp, settings, gate_secret)

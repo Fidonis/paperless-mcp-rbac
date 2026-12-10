@@ -206,7 +206,8 @@ async def test_null_for_a_required_field_is_refused(mcp_client) -> None:
         ("search_documents", {"query": "invoice"}, "GET", "/api/documents/"),
         ("get_document", {"id": 3}, "GET", "/api/documents/3/"),
         ("update_document", {"id": 3, "title": "x"}, "PATCH", "/api/documents/3/"),
-        ("delete_document", {"id": 3}, "DELETE", "/api/documents/3/"),
+        # The retention check reads the document first.
+        ("delete_document", {"id": 3}, "GET", "/api/documents/3/"),
         ("add_note", {"id": 3, "note": "n"}, "POST", "/api/documents/3/notes/"),
         ("create_tag", {"name": "t"}, "POST", "/api/tags/"),
         ("list_document_types", {}, "GET", "/api/document_types/"),

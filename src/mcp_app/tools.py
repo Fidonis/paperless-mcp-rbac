@@ -23,7 +23,7 @@ from fastmcp.server.dependencies import get_http_request
 
 from auth.models import OIDCClaims
 from config import Settings
-from paperless import api
+from paperless import api, retention
 from paperless.client import CORRELATION_HEADER, paperless_client
 from paperless.gate import GateSecret
 
@@ -50,6 +50,12 @@ def register_tools(
     remote_user_header = settings.paperless_remote_user_header
     http_timeout = settings.paperless_http_timeout
     max_download_bytes = settings.paperless_max_download_bytes
+    table = (
+        retention.RetentionTable(settings.paperless_retention_table)
+        if settings.paperless_retention_table
+        else None
+    )
+    policy = retention.RetentionPolicy(settings.paperless_retention_field, table)
 
     def client() -> AbstractAsyncContextManager[httpx.AsyncClient]:
         """A client acting as the caller, with the gate secret when one is configured."""
@@ -111,9 +117,20 @@ def register_tools(
             return await api.get_document(c, id)  # type: ignore[no-any-return]
 
     async def get_document_metadata(id: int) -> dict[str, Any]:
-        """Retrieve metadata for a single document."""
+        """Retrieve metadata for a single document.
+
+        ``retention`` tells the document's effective retention date: ``until``
+        (YYYY-MM-DD or null), ``source`` (``field`` or ``table``), ``active``
+        (true while ``delete_document`` refuses) and ``error`` (why the date
+        cannot be told; deletion is then refused too).
+        """
         async with client() as c:
-            return await api.get_document_metadata(c, id)  # type: ignore[no-any-return]
+            metadata = await api.get_document_metadata(c, id)
+            document = await api.get_document_fields(c, id, retention.DOCUMENT_FIELDS)
+            view = await policy.describe(c, document)
+        result: dict[str, Any] = dict(metadata) if isinstance(metadata, dict) else {}
+        result["retention"] = view
+        return result
 
     async def get_document_content(id: int) -> dict[str, Any]:
         """Return the OCR-extracted text of a document.
@@ -281,8 +298,20 @@ def register_tools(
         """Delete a document. Requires delete permission in Paperless.
 
         Callers confirm the right with ``check_access`` (right ``delete``) first.
+        Refused with ``retention_active`` while the document's retention date
+        (see ``get_document_metadata``) is today or later; nothing is deleted.
         """
         async with client() as c:
+            document = await api.get_document_fields(c, id, retention.DOCUMENT_FIELDS)
+            try:
+                kept = await policy.evaluate(c, document)
+            except retention.RetentionError as exc:
+                raise ToolError(exc.tool_message()) from None
+            if kept.active(policy.clock()):
+                raise ToolError(
+                    f"{retention.RETENTION_ACTIVE}: document {id} is kept until "
+                    f"{kept.until} (retention {kept.source}); nothing was deleted"
+                )
             return await api.delete_document(c, id)  # type: ignore[no-any-return]
 
     async def add_note(id: int, note: str) -> dict[str, Any]:

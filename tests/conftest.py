@@ -20,11 +20,12 @@ PAPERLESS = "http://paperless:8001"
 SECRET = "s3cr3t-Value_0123456789abcdefghijklmnop"
 
 
-def make_settings(gate_secret_file: Path | None = None) -> Settings:
+def make_settings(gate_secret_file: Path | None = None, **overrides: Any) -> Settings:
     return Settings(
         oidc_issuer_url="https://keycloak.example.com/realms/test",
         paperless_url=PAPERLESS,
         paperless_gate_secret_file=str(gate_secret_file) if gate_secret_file else None,
+        **overrides,
     )
 
 
