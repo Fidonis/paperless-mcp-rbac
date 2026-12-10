@@ -465,3 +465,126 @@ async def test_metadata_errors(mcp_client, status: int, message: str) -> None:
     respx.get(f"{DOC}metadata/").mock(return_value=httpx.Response(status, json={}))
     async with mcp_client(make_settings(None)) as mcp:
         assert error_text(await mcp.call("get_document_metadata", {"id": 12})) == message
+
+
+# ---------------------------------------------------------------------------
+# update_document cannot end a running retention early
+# ---------------------------------------------------------------------------
+
+
+def _updatable(document: dict[str, Any], fields: list[dict[str, Any]] | None = None) -> respx.Route:
+    respx.get(DOC).mock(return_value=httpx.Response(200, json=document))
+    respx.get(FIELDS).mock(
+        return_value=httpx.Response(200, json={"count": len(fields or []), "results": fields or []})
+    )
+    return respx.patch(DOC).mock(return_value=httpx.Response(200, json={"id": 12}))
+
+
+async def _update(mcp_client, settings: Any, **arguments: Any) -> dict[str, Any]:
+    async with mcp_client(settings) as mcp:
+        result: dict[str, Any] = await mcp.call("update_document", {"id": 12, **arguments})
+    return result
+
+
+@pytest.mark.parametrize(
+    "custom_fields",
+    [
+        [],  # every custom field cleared
+        [{"field": 5, "value": None}],  # the retention field emptied
+        [{"field": 5, "value": "2026-12-09"}],  # brought forward into the past
+        [{"field": 5, "value": "2030-01-01"}],  # brought forward, still running
+        [{"field": 8, "value": "x"}],  # replaced by another field
+    ],
+)
+@respx.mock
+async def test_a_running_field_date_cannot_be_removed_or_brought_forward(
+    mcp_client, custom_fields: list[dict[str, Any]]
+) -> None:
+    patch = _updatable(_document(field="2036-12-31"), [RETAIN_UNTIL])
+    text = error_text(await _update(mcp_client, make_settings(None), custom_fields=custom_fields))
+    assert text == (
+        "retention_active: document 12 is kept until 2036-12-31 (retention field); "
+        "the change would end its retention earlier; nothing was changed"
+    )
+    assert patch.call_count == 0
+
+
+@pytest.mark.parametrize("value", ["2036-12-31", "2040-06-30"])
+@respx.mock
+async def test_a_running_field_date_can_be_kept_or_extended(mcp_client, value: str) -> None:
+    patch = _updatable(_document(field="2036-12-31"), [RETAIN_UNTIL])
+    result = await _update(
+        mcp_client, make_settings(None), custom_fields=[{"field": 5, "value": value}]
+    )
+    assert result["structuredContent"] == {"id": 12}
+    assert patch.call_count == 1
+
+
+@respx.mock
+async def test_a_running_table_period_cannot_be_left_by_changing_the_type(
+    mcp_client, tmp_path: Path
+) -> None:
+    table = _table(tmp_path, "document_types:\n  3: 10\n  4: 2\n")
+    settings = make_settings(None, paperless_retention_table=str(table))
+    for new_type in (9, 4):  # no period, a shorter period
+        patch = _updatable(_document())
+        text = error_text(await _update(mcp_client, settings, document_type=new_type))
+        assert text.startswith("retention_active: document 12 is kept until 2036-12-31 (retention table)")
+        assert patch.call_count == 0
+
+
+@respx.mock
+async def test_a_type_with_a_longer_period_is_accepted(mcp_client, tmp_path: Path) -> None:
+    table = _table(tmp_path, "document_types:\n  3: 10\n  4: 30\n")
+    patch = _updatable(_document())
+    settings = make_settings(None, paperless_retention_table=str(table))
+    assert (await _update(mcp_client, settings, document_type=4))["structuredContent"] == {"id": 12}
+    assert patch.call_count == 1
+
+
+@respx.mock
+async def test_clearing_a_field_that_falls_back_to_a_later_table_date_is_accepted(
+    mcp_client, tmp_path: Path
+) -> None:
+    table = _table(tmp_path, "document_types:\n  3: 30\n")
+    patch = _updatable(_document(field="2030-01-01"), [RETAIN_UNTIL])
+    settings = make_settings(None, paperless_retention_table=str(table))
+    assert (await _update(mcp_client, settings, custom_fields=[]))["structuredContent"] == {"id": 12}
+    assert patch.call_count == 1
+
+
+@respx.mock
+async def test_without_a_running_retention_every_change_goes_through(mcp_client) -> None:
+    patch = _updatable(_document(field="2026-12-09"), [RETAIN_UNTIL])
+    result = await _update(mcp_client, make_settings(None), custom_fields=[], document_type=9)
+    assert result["structuredContent"] == {"id": 12}
+    assert patch.call_count == 1
+
+
+@respx.mock
+async def test_an_unreadable_retention_refuses_the_change(mcp_client) -> None:
+    patch = _updatable(_document(field="31.12.2036"), [RETAIN_UNTIL])
+    text = error_text(
+        await _update(mcp_client, make_settings(None), custom_fields=[{"field": 5, "value": "2020-01-01"}])
+    )
+    assert text.startswith("retention_invalid: the value of the custom field")
+    assert patch.call_count == 0
+
+
+@respx.mock
+async def test_a_non_date_value_for_a_running_field_is_refused(mcp_client) -> None:
+    patch = _updatable(_document(field="2036-12-31"), [RETAIN_UNTIL])
+    text = error_text(
+        await _update(mcp_client, make_settings(None), custom_fields=[{"field": 5, "value": "soon"}])
+    )
+    assert text.startswith("retention_invalid:")
+    assert patch.call_count == 0
+
+
+@respx.mock
+async def test_other_fields_need_no_retention_check(mcp_client) -> None:
+    document = respx.get(DOC)
+    patch = respx.patch(DOC).mock(return_value=httpx.Response(200, json={"id": 12}))
+    result = await _update(mcp_client, make_settings(None), title="Renamed", tags=[1], owner=2)
+    assert result["structuredContent"] == {"id": 12}
+    assert document.call_count == 0 and patch.call_count == 1

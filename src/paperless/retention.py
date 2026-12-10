@@ -19,6 +19,11 @@ missing, unreadable or malformed table, a document without a usable
 ``created`` date where the table applies, and custom fields the caller may not
 look up while the document carries custom fields.
 
+While a retention period runs, ``update_document`` also refuses a change of
+the custom fields or the document type that would remove the date or bring it
+forward, so a document cannot be released for deletion early through this
+server. A later date is accepted.
+
 The table is read again for every check, so an edited table applies at once.
 This is a technical safeguard; the periods themselves are the operator's
 responsibility and no legal advice.
@@ -225,6 +230,21 @@ class RetentionPolicy:
         if year > date.max.year:
             raise RetentionError(RETENTION_INVALID, "the retention period ends after the year 9999")
         return Retention(date(year, 12, 31), "table")
+
+    async def shortened_by(
+        self, client: httpx.AsyncClient, document: Any, changes: dict[str, Any]
+    ) -> Retention | None:
+        """The running retention of ``document`` that ``changes`` (new ``custom_fields``
+        or ``document_type``) would remove or bring forward; None when the change may go
+        through. Raises :class:`RetentionError` when the current or the resulting date
+        cannot be told while a retention may run (fail closed)."""
+        current = await self.evaluate(client, document)
+        if current.until is None or not current.active(self.clock()):
+            return None
+        proposed = await self.evaluate(client, {**document, **changes})
+        if proposed.until is not None and proposed.until >= current.until:
+            return None
+        return current
 
     async def describe(self, client: httpx.AsyncClient, document: Any) -> dict[str, Any]:
         """``{until, source, active, error}`` for a read-only view; a check that would

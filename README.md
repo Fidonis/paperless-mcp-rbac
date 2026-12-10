@@ -295,6 +295,16 @@ deleted as before. Whenever the date cannot be told for certain, the deletion is
 A missing, unreadable or malformed table is also logged at start (the file name and the
 reason), and every deletion is refused until it is fixed.
 
+While a retention period runs, `update_document` refuses (`retention_active`, nothing
+changed) a change of `custom_fields` or `document_type` that would remove the retention
+date or bring it forward: clearing or emptying the retention field, an earlier date, or
+a document type with no or a shorter period. A later date is accepted. When the current
+or the resulting date cannot be told for certain, the change is refused with the
+`retention_invalid` / `retention_unverifiable` error as above. Tags, title, owner and
+correspondent do not take part in the retention and are not checked. A retention date
+that cannot be read (for example a malformed field value) is corrected in Paperless
+itself, not through this server.
+
 `get_document_metadata` adds `retention: {until, source, active, error}`: the effective
 date (`YYYY-MM-DD` or null), where it comes from (`field` or `table`), whether
 `delete_document` refuses now, and the error code when the date cannot be told (then
@@ -398,7 +408,7 @@ would allow.
 | `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
 | `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
-| `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document` refused, see [Retention](#retention). |
+| `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document`, or an `update_document` that would end a retention earlier, refused, see [Retention](#retention). |
 | `audit_unavailable: …` | Auditing is on, but the outbox cannot take the row of this call; nothing was changed, see [Audit](#audit). |
 
 ## Security

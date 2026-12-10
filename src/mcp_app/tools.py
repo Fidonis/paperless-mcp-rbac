@@ -243,10 +243,31 @@ def register_tools(
 
         Only the provided fields are updated (PATCH semantics), but ``tags``
         replaces the document's whole tag list; use ``add_tags`` and
-        ``remove_tags`` to change single tags. Paperless enforces edit
-        permissions; insufficient rights return a ToolError.
+        ``remove_tags`` to change single tags; ``custom_fields`` likewise
+        replaces all custom fields. Paperless enforces edit permissions;
+        insufficient rights return a ToolError. While a retention period runs,
+        a change of ``custom_fields`` or ``document_type`` that would remove
+        or bring forward the retention date is refused with
+        ``retention_active``; nothing is changed.
         """
         async with client() as c:
+            changes: dict[str, Any] = {}
+            if custom_fields is not None:
+                changes["custom_fields"] = custom_fields
+            if document_type is not None:
+                changes["document_type"] = document_type
+            if changes:
+                document = await api.get_document_fields(c, id, retention.DOCUMENT_FIELDS)
+                try:
+                    kept = await policy.shortened_by(c, document, changes)
+                except retention.RetentionError as exc:
+                    raise ToolError(exc.tool_message()) from None
+                if kept is not None:
+                    raise ToolError(
+                        f"{retention.RETENTION_ACTIVE}: document {id} is kept until "
+                        f"{kept.until} (retention {kept.source}); the change would end "
+                        "its retention earlier; nothing was changed"
+                    )
             return await api.update_document(  # type: ignore[no-any-return]
                 c,
                 id,
