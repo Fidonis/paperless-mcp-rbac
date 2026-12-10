@@ -330,9 +330,11 @@ its schema before it is written; `src/audit/audit.v1.schema.json` is a copy of v
 
 - the operation, its effect, its catalog entry (`paperless.documents`) and the highest
   data class it can touch (`data_class`, from `operations.json`);
-- `result`: `allowed`, `denied` (invalid input, `forbidden`, `not_found`,
-  `paperless_unknown_user`, `unknown_tags`, `retention_*`) or `error` (Paperless
-  unreachable, a timeout, an unexpected status, the gate secret); `error_code` the code;
+- `result`: `allowed`; `denied` when the request was refused as given (invalid input,
+  `forbidden`, `not_found`, `paperless_unknown_user`, `unknown_tags`, `retention_*`,
+  another 4xx answer of Paperless as `paperless_status_<status>`); or `error` when it
+  failed (`paperless_unreachable`, `paperless_timeout`, a 408, 429 or 5xx answer, the
+  gate secret, `cancelled` when the caller went away); `error_code` the code;
 - `object_ref`: the id of the document acted on, the id of a created tag or
   correspondent, or the consumption task of an upload;
 - the caller: `sub` of the token (a SHA-256 pseudonym when the format cannot hold it),

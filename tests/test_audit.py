@@ -159,6 +159,7 @@ async def test_invalid_input_is_a_denied_row_without_an_object(mcp_client, outbo
     ("answer", "code"),
     [
         (httpx.Response(500), "paperless_status_500"),
+        (httpx.Response(429), "paperless_status_429"),
         (httpx.ConnectError("refused"), "paperless_unreachable"),
         (httpx.ReadTimeout("slow"), "paperless_timeout"),
     ],
@@ -464,3 +465,13 @@ async def test_any_failure_of_the_check_refuses_the_change(
     assert text.startswith("audit_unavailable:")
     assert delete.call_count == 0
     assert "Audit outbox unusable (OSError)" in caplog.text
+
+
+@pytest.mark.parametrize("status", [400, 409, 413])
+@respx.mock
+async def test_paperless_refusing_the_request_is_a_denied_row(mcp_client, outbox: Path, status: int) -> None:
+    respx.post(f"{PAPERLESS}/api/tags/").mock(return_value=httpx.Response(status, json={"name": ["exists"]}))
+    async with mcp_client(audited(outbox), claims=PERSON) as mcp:
+        assert (await mcp.call("create_tag", {"name": "Payroll"}))["isError"] is True
+    row = only_row(outbox)
+    assert (row["result"], row["error_code"]) == ("denied", f"paperless_status_{status}")

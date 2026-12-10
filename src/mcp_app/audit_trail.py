@@ -3,12 +3,13 @@
 One row per call of an operation with effect ``write``, ``send`` or ``delete``
 (:attr:`mcp_app.operations.Operation.audited`): ``result`` ``allowed`` when the
 call succeeded, ``denied`` when this server or Paperless refused it (invalid
-input, no right, not found, a running retention period), ``error`` when it
-failed (Paperless unreachable or answering an unexpected status, the gate
-secret unusable). The row names the acting identity by the token's ``sub``
-(an opaque id of the identity provider, never the user name), the operation,
-the id of the object acted on and an error code; never a title, a note, a
-search text, document content or the token.
+input, no right, not found, a running retention period, another 4xx answer of
+Paperless), ``error`` when it failed (Paperless unreachable, a timeout, a 408,
+429 or 5xx answer, the gate secret unusable, the call cancelled). The row
+names the acting identity by the token's ``sub`` (an opaque id of the identity
+provider, never the user name), the operation, the id of the object acted on
+and an error code; never a title, a note, a search text, document content or
+the token.
 
 Before the call, the sink is checked: an unusable outbox refuses the call with
 ``audit_unavailable``, so nothing changes while rows cannot be kept. A row that
@@ -136,7 +137,12 @@ def outcome(error: BaseException | None) -> tuple[str, str | None]:
         code = head if _CODE.fullmatch(head) else "refused"
         return ("denied" if code in DENIED_CODES else "error"), code
     if isinstance(error, httpx.HTTPStatusError):
-        return "error", f"paperless_status_{error.response.status_code}"
+        status = error.response.status_code
+        # Paperless refused the request as given (400, 409, 413, ...): denied, as a
+        # refusal by this server. A timeout (408), a rate limit (429) and every
+        # other status are failures, not decisions on the request.
+        verdict = "denied" if 400 <= status < 500 and status not in (408, 429) else "error"
+        return verdict, f"paperless_status_{status}"
     if isinstance(error, httpx.TimeoutException):
         return "error", "paperless_timeout"
     if isinstance(error, httpx.TransportError):
