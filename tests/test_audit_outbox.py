@@ -13,11 +13,13 @@ import ssl
 import stat
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import make_settings
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -49,7 +51,6 @@ from audit.sink import (
     StderrSink,
     build_sink,
 )
-from conftest import make_settings
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 VECTORS = json.loads((FIXTURES / "audit.v1.vectors.json").read_text(encoding="utf-8"))
@@ -231,22 +232,16 @@ def test_numbering_survives_a_restart_and_an_emptied_outbox(outbox_path: Path) -
 
 def test_numbering_is_gapless_under_concurrent_threads(outbox_path: Path) -> None:
     Outbox(outbox_path).prepare()
-    errors: list[BaseException] = []
 
     def work() -> None:
         box = Outbox(outbox_path)
-        try:
-            for _ in range(25):
-                box.append(row())
-        except BaseException as exc:  # pragma: no cover - reported below
-            errors.append(exc)
+        for _ in range(25):
+            box.append(row())
 
-    threads = [threading.Thread(target=work) for _ in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert not errors
+    # result() raises what a worker raised, so a failing thread fails the test.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for future in [pool.submit(work) for _ in range(8)]:
+            future.result()
     assert [r["source_seq"] for r in read_rows(outbox_path)] == list(range(1, 201))
 
 
@@ -654,7 +649,7 @@ def test_a_line_that_is_no_row_holds_the_delivery(outbox_path: Path, content: by
     ingest = FakeIngest()
     delivery = Delivery(outbox_path, ingest)
     delivery.claim()
-    sent, _, error = delivery.deliver_once()
+    _, _, error = delivery.deliver_once()
     assert error == "corrupt_row"
     assert outbox_path.read_bytes() == content
     delivery.close()
