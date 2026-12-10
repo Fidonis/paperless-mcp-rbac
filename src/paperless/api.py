@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -21,6 +22,8 @@ UNKNOWN_USER = (
 )
 # What the permission checks read of an object: no title, name or content.
 PERMISSION_FIELDS = "id,owner,user_can_change"
+# Custom fields read in one page; an archive has a few dozen at most.
+CUSTOM_FIELDS_MAX = 1000
 
 
 def _raise_if_unknown_user(response: httpx.Response) -> None:
@@ -64,12 +67,32 @@ async def search_documents(
     page: int,
     page_size: int,
     ordering: str | None,
+    correspondent: int | None = None,
+    document_type: int | None = None,
+    tags_all: Sequence[int] | None = None,
+    added_after: datetime | None = None,
+    added_before: datetime | None = None,
 ) -> Any:
+    """One page of the documents the caller may view that match every given filter.
+
+    ``added_after`` and ``added_before`` are exclusive bounds of ``added``;
+    ``tags_all`` lists tags that must all be present.
+    """
     params: dict[str, Any] = {"page": page, "page_size": page_size}
     if query:
         params["search"] = query
     if ordering:
         params["ordering"] = ordering
+    if correspondent is not None:
+        params["correspondent__id"] = correspondent
+    if document_type is not None:
+        params["document_type__id"] = document_type
+    if tags_all:
+        params["tags__id__all"] = ",".join(str(t) for t in tags_all)
+    if added_after is not None:
+        params["added__gt"] = added_after.astimezone(UTC).isoformat()
+    if added_before is not None:
+        params["added__lt"] = added_before.astimezone(UTC).isoformat()
     response = await client.get("/api/documents/", params=params)
     return _handle_response(response)
 
@@ -127,6 +150,17 @@ async def list_correspondents(client: httpx.AsyncClient) -> Any:
 
 async def list_document_types(client: httpx.AsyncClient) -> Any:
     response = await client.get("/api/document_types/")
+    return _handle_response(response)
+
+
+async def list_custom_fields(
+    client: httpx.AsyncClient, *, name: str | None = None, limit: int = CUSTOM_FIELDS_MAX
+) -> Any:
+    """Custom fields the caller may view, optionally only those named ``name`` (any case)."""
+    params: dict[str, Any] = {"page_size": limit}
+    if name is not None:
+        params["name__iexact"] = name
+    response = await client.get("/api/custom_fields/", params=params)
     return _handle_response(response)
 
 

@@ -13,6 +13,7 @@ import logging
 import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 from typing import Any, Literal
 
 import httpx
@@ -71,15 +72,37 @@ def register_tools(
         page: int = 1,
         page_size: int = 25,
         ordering: str | None = None,
+        correspondent: int | None = None,
+        document_type: int | None = None,
+        tags_all: list[int] | None = None,
+        added_after: str | None = None,
+        added_before: str | None = None,
     ) -> dict[str, Any]:
         """Search documents in Paperless-ngx.
 
         Returns only documents the authenticated user has access to.
-        ``page_size`` is at most 100.
+        ``page_size`` is at most 100. Every given filter must match:
+        ``correspondent`` and ``document_type`` are ids, ``tags_all`` lists tag
+        ids the document carries all of, ``added_after`` and ``added_before``
+        are ISO 8601 date-times with a time zone (exclusive bounds of the time
+        the document was added).
         """
+        after = _instant("added_after", added_after)
+        before = _instant("added_before", added_before)
+        if after is not None and before is not None and after >= before:
+            raise ToolError("invalid_input: added_before: range")
         async with client() as c:
             return await api.search_documents(  # type: ignore[no-any-return]
-                c, query=query, page=page, page_size=_clamp_page_size(page_size), ordering=ordering
+                c,
+                query=query,
+                page=page,
+                page_size=_clamp_page_size(page_size),
+                ordering=ordering,
+                correspondent=correspondent,
+                document_type=document_type,
+                tags_all=tags_all,
+                added_after=after,
+                added_before=before,
             )
 
     async def get_document(id: int) -> dict[str, Any]:
@@ -124,6 +147,20 @@ def register_tools(
         """List all document types visible to the authenticated user."""
         async with client() as c:
             return await api.list_document_types(c)  # type: ignore[no-any-return]
+
+    async def list_custom_fields() -> dict[str, Any]:
+        """List the custom fields visible to the authenticated user: id, name and
+        data type of each (for example to find the id of a retention date field).
+        """
+        async with client() as c:
+            data = await api.list_custom_fields(c)
+        rows = data.get("results") if isinstance(data, dict) else None
+        fields = [
+            {"id": row.get("id"), "name": row.get("name"), "data_type": row.get("data_type")}
+            for row in rows or []
+            if isinstance(row, dict)
+        ]
+        return {"count": len(fields), "results": fields}
 
     async def get_notes(id: int) -> dict[str, Any]:
         """List notes attached to a document."""
@@ -251,6 +288,7 @@ def register_tools(
         list_tags,
         list_correspondents,
         list_document_types,
+        list_custom_fields,
         get_notes,
         upload_document,
         update_document,
@@ -281,6 +319,20 @@ def _require_claims() -> OIDCClaims:
         logger.error("Tool invoked without valid OIDC claims in scope state")
         raise ToolError("authentication required")
     return claims
+
+
+def _instant(field: str, value: str | None) -> datetime | None:
+    """An ISO 8601 date-time with a time zone; the declared pattern checks its form,
+    this its calendar (no 30 February)."""
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ToolError(f"invalid_input: {field}: format") from None
+    if parsed.tzinfo is None:
+        raise ToolError(f"invalid_input: {field}: format")
+    return parsed
 
 
 def _correlation_id() -> str | None:

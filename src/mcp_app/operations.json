@@ -35,6 +35,68 @@
       }
     },
     {
+      "name": "search_documents",
+      "version": 2,
+      "effect": "read",
+      "retry": "safe",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "ordering": {
+            "type": "string",
+            "pattern": "^-?[a-z_]{1,40}$"
+          },
+          "correspondent": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "document_type": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "tags_all": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "added_after": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 35,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+          },
+          "added_before": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 35,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
       "name": "get_document",
       "version": 1,
       "effect": "read",
@@ -150,6 +212,19 @@
     },
     {
       "name": "list_document_types",
+      "version": 1,
+      "effect": "read",
+      "retry": "safe",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_custom_fields",
       "version": 1,
       "effect": "read",
       "retry": "safe",

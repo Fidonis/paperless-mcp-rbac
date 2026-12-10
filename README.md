@@ -73,7 +73,8 @@ tests/
   test_auth.py             # unit tests: OIDC claims, header construction, error mapping
   test_gate.py             # gate secret: every request, rotation, missing/empty file
   test_access.py           # describe_access / check_access
-  test_tools.py            # declared schemas, unchanged parameters, error mapping
+  test_tools.py            # declared schemas and versions, unchanged parameters, error mapping
+  test_search.py           # filters of search_documents, list_custom_fields
 ```
 
 ## Setup
@@ -158,7 +159,7 @@ counts as left out. The MCP tool annotations follow the declared effect (`read`,
 
 | Tool | Paperless endpoint |
 |---|---|
-| `search_documents(query, page, page_size, ordering)` | `GET /api/documents/` |
+| `search_documents(query, page, page_size, ordering, correspondent, document_type, tags_all, added_after, added_before)` | `GET /api/documents/` |
 | `get_document(id)` | `GET /api/documents/{id}/` |
 | `get_document_metadata(id)` | `GET /api/documents/{id}/metadata/` |
 | `get_document_content(id)` | `GET /api/documents/{id}/` — returns `content` field (OCR text) |
@@ -166,12 +167,34 @@ counts as left out. The MCP tool annotations follow the declared effect (`read`,
 | `list_tags()` | `GET /api/tags/` |
 | `list_correspondents()` | `GET /api/correspondents/` |
 | `list_document_types()` | `GET /api/document_types/` |
+| `list_custom_fields()` | `GET /api/custom_fields/` — `{count, results}` with `id`, `name` and `data_type` of each field |
 | `get_notes(id)` | `GET /api/documents/{id}/notes/` |
 
 `page_size` is 1 to 100. For LLM use, prefer `get_document_content` over
 `download_document` — it returns the extracted OCR text rather than the binary file.
 `download_document` returns the file as `data_base64`. `get_notes` returns
 `{id, notes}`.
+
+#### Filters of `search_documents`
+
+`search_documents` is declared in two versions. Version 1 takes `query`, `page`,
+`page_size` and `ordering`; version 2 adds filters, all optional and combinable with each
+other and with `query`. A document is listed only when it matches every given filter, and
+only when Paperless lets the caller see it.
+
+| Parameter | Meaning | Paperless filter |
+|---|---|---|
+| `correspondent` | correspondent id (≥ 1) | `correspondent__id` |
+| `document_type` | document type id (≥ 1) | `document_type__id` |
+| `tags_all` | 1 to 100 distinct tag ids; the document carries all of them | `tags__id__all` |
+| `added_after` | ISO 8601 date-time with time zone (`2026-12-01T08:30:00Z`); documents added strictly after it | `added__gt` |
+| `added_before` | ISO 8601 date-time with time zone; documents added strictly before it | `added__lt` |
+
+The server serves version 2. A call that uses only the parameters of version 1 is
+answered exactly as before, so a consumer that pinned version 1 keeps its meaning.
+Invalid filter values (an id below 1, more than 100 or repeated tags, a date-time without
+time zone or with an impossible date, `added_before` not after `added_after`) are refused
+with `invalid_input: <field>: <rule>` before anything is sent to Paperless.
 
 ### Write tools
 
