@@ -895,3 +895,12 @@ def test_https_ingest_without_a_certificate(tmp_path: Path) -> None:
     with pytest.raises(DeliveryError) as caught:
         HttpsIngest("https://papaia-audit/v1/ingest", tmp_path).context()
     assert caught.value.reason == "certificate"
+
+
+def test_an_outbox_moved_away_while_stopped_continues_the_numbering(outbox_path: Path) -> None:
+    _filled(outbox_path, 2)
+    outbox_path.rename(outbox_path.with_name("rotated.jsonl"))
+    box = Outbox(outbox_path)
+    box.prepare()  # at the next start
+    assert box.append(row()) == 3
+    assert [r["source_seq"] for r in read_rows(outbox_path)] == [3]
