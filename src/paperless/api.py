@@ -229,6 +229,25 @@ async def update_document(
     return _handle_response(response)
 
 
+async def modify_tags(
+    client: httpx.AsyncClient, doc_id: int, *, add: Sequence[int], remove: Sequence[int]
+) -> Any:
+    """Add and remove tags of one document through Paperless' bulk edit.
+
+    Only the named tags change: Paperless inserts and deletes the single
+    document-tag links in one transaction, so a concurrent change of other
+    tags is kept, and adding a present or removing an absent tag changes
+    nothing. Paperless 3 runs the change as a task and answers its id.
+    """
+    body = {
+        "documents": [doc_id],
+        "method": "modify_tags",
+        "parameters": {"add_tags": list(add), "remove_tags": list(remove)},
+    }
+    response = await client.post("/api/documents/bulk_edit/", json=body)
+    return _handle_response(response)
+
+
 async def delete_document(client: httpx.AsyncClient, doc_id: int) -> Any:
     response = await client.delete(f"/api/documents/{doc_id}/")
     _raise_if_unknown_user(response)

@@ -42,7 +42,7 @@ TOOLS_01: dict[str, dict[str, bool]] = {
 }
 STANDARD = {"describe_access", "check_access"}
 # Tools added after 0.2.
-ADDED = {"list_custom_fields"}
+ADDED = {"list_custom_fields", "add_tags", "remove_tags"}
 
 
 @pytest.fixture

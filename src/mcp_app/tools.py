@@ -217,8 +217,10 @@ def register_tools(
     ) -> dict[str, Any]:
         """Update metadata of an existing document.
 
-        Only the provided fields are updated (PATCH semantics). Paperless
-        enforces edit permissions; insufficient rights return a ToolError.
+        Only the provided fields are updated (PATCH semantics), but ``tags``
+        replaces the document's whole tag list; use ``add_tags`` and
+        ``remove_tags`` to change single tags. Paperless enforces edit
+        permissions; insufficient rights return a ToolError.
         """
         async with client() as c:
             return await api.update_document(  # type: ignore[no-any-return]
@@ -231,6 +233,49 @@ def register_tools(
                 owner=owner,
                 custom_fields=custom_fields,
             )
+
+    async def add_tags(id: int, tags: list[int]) -> dict[str, Any]:
+        """Add tags (1 to 100 tag ids) to a document; its other tags stay.
+
+        Repeating the call changes nothing. Paperless also adds the parent
+        tags of a nested tag. Needs the right to change the document.
+        """
+        return await _change_tags(id, add=tags, remove=[])
+
+    async def remove_tags(id: int, tags: list[int]) -> dict[str, Any]:
+        """Remove tags (1 to 100 tag ids) from a document; its other tags stay.
+
+        Removing a tag the document does not carry changes nothing. Paperless
+        also removes the child tags of a nested tag. Needs the right to change
+        the document.
+        """
+        return await _change_tags(id, add=[], remove=tags)
+
+    async def _change_tags(doc_id: int, *, add: list[int], remove: list[int]) -> dict[str, Any]:
+        tags = add or remove
+        async with client() as c:
+            # Checked first so that a refused call changes nothing and a document
+            # the caller cannot see reads the same as one that does not exist.
+            rows = await api.list_permission_rows(c, "/api/documents/", limit=1, ids=[doc_id])
+            if rows is None:
+                raise ToolError("forbidden")
+            row = next((r for r in rows if r.get("id") == doc_id), None)
+            if row is None:
+                raise ToolError("not_found")
+            if row.get("user_can_change") is not True:
+                raise ToolError("forbidden")
+            visible = await api.list_permission_rows(c, "/api/tags/", limit=len(tags), ids=tags)
+            if visible is None:
+                raise ToolError("forbidden")
+            unknown = sorted(set(tags) - {r.get("id") for r in visible})
+            if unknown:
+                raise ToolError("unknown_tags: " + ", ".join(str(t) for t in unknown))
+            result = await api.modify_tags(c, doc_id, add=add, remove=remove)
+        answer: dict[str, Any] = {"id": doc_id, "added": add, "removed": remove}
+        task_id = result.get("task_id") if isinstance(result, dict) else None
+        if isinstance(task_id, str):
+            answer["task_id"] = task_id
+        return answer
 
     async def delete_document(id: int) -> dict[str, Any]:
         """Delete a document. Requires delete permission in Paperless.
@@ -292,6 +337,8 @@ def register_tools(
         get_notes,
         upload_document,
         update_document,
+        add_tags,
+        remove_tags,
         delete_document,
         add_note,
         create_tag,

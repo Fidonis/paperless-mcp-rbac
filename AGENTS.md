@@ -39,7 +39,7 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/auth/models.py` | `OIDCClaims` Pydantic model (`sub`, `preferred_username`) |
 | `src/mcp_app/middleware.py` | `OIDCAuthMiddleware`: ASGI middleware wiring auth into every request |
 | `src/mcp_app/server.py` | `create_app()`: assembles middleware + FastMCP app |
-| `src/mcp_app/tools.py` | `register_tools()`: the 18 tools, each registered as its declared operation |
+| `src/mcp_app/tools.py` | `register_tools()`: the 20 tools, each registered as its declared operation |
 | `src/mcp_app/operations.json` | The declared operations (name, version, effect, retry, input/output schema) of catalog entry `paperless.documents` |
 | `src/mcp_app/operations.py` | `DeclaredTool`: reports the declared input schema of the highest version and checks every call against it |
 | `src/mcp_app/access.py` | `describe_access` / `check_access`: the caller's own rights (ids and rights only) |

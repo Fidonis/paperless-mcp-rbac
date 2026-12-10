@@ -75,6 +75,7 @@ tests/
   test_access.py           # describe_access / check_access
   test_tools.py            # declared schemas and versions, unchanged parameters, error mapping
   test_search.py           # filters of search_documents, list_custom_fields
+  test_tags.py             # add_tags / remove_tags
 ```
 
 ## Setup
@@ -205,13 +206,28 @@ a `ToolError` with the Paperless status code.
 |---|---|
 | `upload_document(file_base64, filename, title?, correspondent?, document_type?, tags?, created?)` | `POST /api/documents/post_document/` |
 | `update_document(id, title?, tags?, correspondent?, document_type?, owner?, custom_fields?)` | `PATCH /api/documents/{id}/` |
+| `add_tags(id, tags)` | `POST /api/documents/bulk_edit/` (`modify_tags`) |
+| `remove_tags(id, tags)` | `POST /api/documents/bulk_edit/` (`modify_tags`) |
 | `delete_document(id)` | `DELETE /api/documents/{id}/` |
 | `add_note(id, note)` | `POST /api/documents/{id}/notes/` |
 | `create_tag(name, color?)` | `POST /api/tags/` |
 | `create_correspondent(name)` | `POST /api/correspondents/` |
 
 `upload_document` returns `{task_id}` (Paperless consumes the file in the background);
-`add_note` returns `{id, notes}`. Callers confirm the delete right with `check_access`
+`add_note` returns `{id, notes}`.
+
+`update_document` with `tags` replaces the document's **whole** tag list. To change
+single tags, use `add_tags` and `remove_tags`: `tags` is a list of 1 to 100 distinct tag
+ids, and only those tags change, so two calls that tag the same document at the same
+time both take effect. Both are idempotent (`retry: idempotent`): adding a tag the
+document carries or removing one it does not carry succeeds and changes nothing. Before
+anything changes, the server checks that the caller can see and change the document
+(`not_found` or `forbidden` otherwise) and can see every tag (`unknown_tags: <ids>`
+otherwise); Paperless checks the rights once more. Paperless also adds the parent tags of
+a nested tag and removes the child tags of a removed one. The answer is
+`{id, added, removed}`, plus `task_id` when Paperless runs the change as a task
+(Paperless 3). Callers confirm the right `write` with `check_access` first, as for
+`update_document`. Callers confirm the delete right with `check_access`
 before `delete_document` (the catalog marks it `server_and_check_access`).
 
 ### Standard operations: your own rights

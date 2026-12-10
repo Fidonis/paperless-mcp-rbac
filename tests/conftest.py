@@ -47,7 +47,9 @@ class McpClient:
         self, method: str, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None
     ) -> dict[str, Any]:
         self._id += 1
-        body: dict[str, Any] = {"jsonrpc": "2.0", "id": self._id, "method": method}
+        # Taken before the request: concurrent calls share the counter.
+        request_id = self._id
+        body: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id, "method": method}
         if params is not None:
             body["params"] = params
         response = await self.http.post("/mcp", json=body, headers=self._headers(headers))
@@ -55,7 +57,7 @@ class McpClient:
         session = response.headers.get("mcp-session-id")
         if session:
             self.session = session
-        return _message(response, self._id)
+        return _message(response, request_id)
 
     async def notify(self, method: str) -> None:
         body = {"jsonrpc": "2.0", "method": method}
