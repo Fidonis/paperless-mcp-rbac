@@ -424,3 +424,43 @@ async def test_a_cancelled_call_still_leaves_its_row() -> None:
     name, error = recorder.recorded[0]
     assert name == "delete_document" and isinstance(error, asyncio.CancelledError)
     assert outcome(error) == ("error", "cancelled")
+
+
+@respx.mock
+async def test_any_failure_of_the_row_after_the_call_keeps_the_answer(
+    mcp_client, outbox: Path, monkeypatch, caplog
+) -> None:
+    from audit.sink import FileSink
+
+    def broken(self: Any, row: dict[str, Any]) -> int:
+        raise PermissionError(13, "Permission denied", "/secret/row/text")
+
+    monkeypatch.setattr(FileSink, "record", broken)
+    respx.post(f"{PAPERLESS}/api/tags/").mock(return_value=httpx.Response(201, json={"id": 31}))
+    respx.post(f"{PAPERLESS}/api/documents/12/notes/").mock(return_value=httpx.Response(500))
+    async with mcp_client(audited(outbox), claims=PERSON) as mcp:
+        assert (await mcp.call("create_tag", {"name": "x"}))["structuredContent"] == {"id": 31}
+        # A failed call keeps its own error, not the audit failure.
+        failed = await mcp.call("add_note", {"id": 12, "note": "n"})
+    assert failed["isError"] is True and "PermissionError" not in error_text(failed)
+    assert "Audit row of create_tag not recorded: PermissionError" in caplog.text
+    assert "Audit row of add_note not recorded: PermissionError" in caplog.text
+    assert "/secret/row/text" not in caplog.text
+
+
+@respx.mock
+async def test_any_failure_of_the_check_refuses_the_change(
+    mcp_client, outbox: Path, monkeypatch, caplog
+) -> None:
+    from audit.sink import FileSink
+
+    def broken(self: Any) -> None:
+        raise OSError(5, "Input/output error")
+
+    delete = respx.delete(DOC).mock(return_value=httpx.Response(204))
+    async with mcp_client(audited(outbox), claims=PERSON) as mcp:
+        monkeypatch.setattr(FileSink, "check", broken)
+        text = error_text(await mcp.call("delete_document", {"id": 12}))
+    assert text.startswith("audit_unavailable:")
+    assert delete.call_count == 0
+    assert "Audit outbox unusable (OSError)" in caplog.text

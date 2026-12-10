@@ -10,9 +10,11 @@ secret unusable). The row names the acting identity by the token's ``sub``
 the id of the object acted on and an error code; never a title, a note, a
 search text, document content or the token.
 
-A row that cannot be recorded before the call (the outbox is unusable) refuses
-the call with ``audit_unavailable``, so nothing changes unrecorded. A row that
-fails after the call is logged by its reason; the answer of the call stands.
+Before the call, the sink is checked: an unusable outbox refuses the call with
+``audit_unavailable``, so nothing changes while rows cannot be kept. A row that
+still fails after the call (a disk that fills up between the check and the
+write) is logged as an error by its reason; the answer of the call stands,
+because a caller seeing an error would repeat a change that was made.
 """
 from __future__ import annotations
 
@@ -107,6 +109,14 @@ def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
+def _reason(exc: Exception) -> str:
+    """What a log line may tell of a failure: the outbox and its reason, the rules a row
+    broke, otherwise the exception class only (its text could carry row values)."""
+    if isinstance(exc, OutboxError | InvalidRowError):
+        return str(exc)
+    return type(exc).__name__
+
+
 def subject(sub: str) -> str:
     """The token's ``sub``, or a SHA-256 pseudonym of it when the format cannot hold it."""
     if _fits(_SUBJECT, sub):
@@ -167,10 +177,13 @@ class AuditTrail:
         self.audience = audience if _fits(_CLIENT_ID, audience) else None
 
     async def ready(self) -> None:
+        """Refuse the call before it changes anything when the sink cannot take a row."""
         try:
             await anyio.to_thread.run_sync(self.sink.check)
-        except OutboxError as exc:
-            logger.error("Audit outbox unusable (%s); write and delete calls are refused", exc)
+        except Exception as exc:
+            logger.error(
+                "Audit outbox unusable (%s); write and delete calls are refused", _reason(exc)
+            )
             raise ToolError(AUDIT_UNAVAILABLE) from None
 
     async def record(
@@ -185,11 +198,14 @@ class AuditTrail:
             # The middleware admits no call without claims; nothing to name.
             logger.error("Audit row of %s not recorded: no identity", operation.name)
             return
-        row = self.row(claims, operation, arguments, result, error)
+        # The call has run: a failure here is logged and never replaces the
+        # call's own answer or exception (a caller would repeat a change that
+        # was made). ready() refused the call already if the sink was unusable.
         try:
+            row = self.row(claims, operation, arguments, result, error)
             await anyio.to_thread.run_sync(self.sink.record, row)
-        except (OutboxError, InvalidRowError) as exc:
-            logger.error("Audit row of %s not recorded: %s", operation.name, exc)
+        except Exception as exc:
+            logger.error("Audit row of %s not recorded: %s", operation.name, _reason(exc))
 
     def row(
         self,

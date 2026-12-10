@@ -368,8 +368,11 @@ A configured sink that cannot work (no `AUDIT_OUTBOX`, an outbox that cannot be 
 or is damaged, an ingest URL that is not https, a client directory without a usable
 certificate) stops the server at start. When the outbox becomes unusable while the
 server runs, write and delete calls are refused with `audit_unavailable` before they
-change anything. A row that cannot be written after a call succeeded is logged as an
-error; the answer of the call stands.
+change anything (this check runs before every write or delete call). A row that still
+cannot be written after the call (for example a disk that filled up in between) is
+logged as an error with its reason or exception class only; the answer of the call, or
+its own error, stands, since a caller seeing an audit error would repeat a change that
+was made.
 
 ### Standard operations: your own rights
 
