@@ -1,9 +1,12 @@
-"""Where audit rows go: ``AUDIT_SINK`` is ``off`` (default), ``stderr``, ``file`` or
+"""Where audit rows go: ``AUDIT_SINK`` is ``off`` (default), ``stdout``, ``file`` or
 ``papaia``.
 
-- ``stderr``: one JSON line per row on standard error, numbered per process.
+- ``stdout``: one JSON line per row on standard output, numbered per process.
+  The server logs to standard error, so standard output carries rows only.
 - ``file``: the outbox file ``AUDIT_OUTBOX`` (JSON lines, gapless ``source_seq``
-  across restarts), for a log shipper or later delivery.
+  across restarts), for a log shipper or later delivery. Nothing removes rows
+  from it; move it away only while the server is stopped (the counter next to
+  it keeps the numbering), never truncate or rotate it while the server runs.
 - ``papaia``: the same outbox, delivered to the papaia audit service at
   ``AUDIT_INGEST_URL`` with the client certificate in ``AUDIT_CLIENT_DIR``.
 
@@ -51,7 +54,7 @@ def _checked(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-class StderrSink:
+class StdoutSink:
     def __init__(self, stream: TextIO | None = None) -> None:
         self._stream = stream
         self._lock = threading.Lock()
@@ -65,7 +68,7 @@ class StderrSink:
         with self._lock:
             self._seq += 1
             line = json.dumps({**row, "source_seq": self._seq}, separators=(",", ":"))
-            stream = self._stream or sys.stderr
+            stream = self._stream or sys.stdout
             stream.write(line + "\n")
             stream.flush()
             return self._seq
@@ -124,8 +127,8 @@ def build_sink(settings: Settings) -> AuditSink | None:
     kind = settings.audit_sink
     if kind == "off":
         return None
-    if kind == "stderr":
-        return StderrSink()
+    if kind == "stdout":
+        return StdoutSink()
     if not settings.audit_outbox:
         raise AuditConfigError(f"AUDIT_SINK={kind} needs AUDIT_OUTBOX")
     outbox = Outbox(settings.audit_outbox)

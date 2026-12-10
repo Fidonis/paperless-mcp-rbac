@@ -46,12 +46,13 @@ class Settings(BaseSettings):
     paperless_retention_table: str | None = None
 
     # Audit rows (papaia.audit/1) for every call of a write or delete tool.
-    # off: none (default). stderr: JSON lines on standard error. file: the
+    # off: none (default). stdout: JSON lines on standard output (the logs go
+    # to standard error, so the two never mix). file: the
     # outbox AUDIT_OUTBOX (JSON lines, counter AUDIT_OUTBOX with suffix .seq
     # next to it). papaia: that outbox, delivered to AUDIT_INGEST_URL with the
     # client certificate in AUDIT_CLIENT_DIR. A configured sink that cannot
     # work stops the server at start.
-    audit_sink: Literal["off", "stderr", "file", "papaia"] = "off"
+    audit_sink: Literal["off", "stdout", "file", "papaia"] = "off"
     audit_outbox: str | None = None
     audit_ingest_url: str | None = None
     audit_client_dir: str = "/run/papaia/audit"

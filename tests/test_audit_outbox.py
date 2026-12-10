@@ -48,7 +48,7 @@ from audit.sink import (
     AuditConfigError,
     FileSink,
     PapaiaSink,
-    StderrSink,
+    StdoutSink,
     build_sink,
 )
 
@@ -359,11 +359,11 @@ def test_a_failed_write_leaves_no_broken_row(
 # ---------------------------------------------------------------------------
 
 
-def test_stderr_sink_numbers_per_process(capsys: pytest.CaptureFixture[str]) -> None:
-    sink = StderrSink()
+def test_stdout_sink_numbers_per_process(capsys: pytest.CaptureFixture[str]) -> None:
+    sink = StdoutSink()
     sink.check()
     assert [sink.record(row()), sink.record(row())] == [1, 2]
-    lines = capsys.readouterr().err.splitlines()
+    lines = capsys.readouterr().out.splitlines()
     assert [json.loads(line)["source_seq"] for line in lines] == [1, 2]
     sink.start()
     sink.stop()
@@ -372,7 +372,7 @@ def test_stderr_sink_numbers_per_process(capsys: pytest.CaptureFixture[str]) -> 
 def test_sinks_refuse_an_invalid_row(outbox_path: Path) -> None:
     box = Outbox(outbox_path)
     box.prepare()
-    for sink in (StderrSink(), FileSink(box)):
+    for sink in (StdoutSink(), FileSink(box)):
         with pytest.raises(InvalidRowError):
             sink.record(row(sub=None))
     assert outbox_path.read_bytes() == b""

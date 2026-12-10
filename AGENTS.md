@@ -51,7 +51,7 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/audit/rows.py` | `validate_submission()`: checks a row against the vendored `audit.v1.schema.json` (papaia.audit/1 1.4.0) |
 | `src/audit/outbox.py` | `Outbox`: JSON-lines outbox, gapless `source_seq` under a file lock, counter in `<outbox>.seq` |
 | `src/audit/delivery.py` | `Delivery`: sends the outbox to the papaia audit service, removes acknowledged rows only |
-| `src/audit/sink.py` | `build_sink()`: `AUDIT_SINK` off/stderr/file/papaia; fails the start when unusable |
+| `src/audit/sink.py` | `build_sink()`: `AUDIT_SINK` off/stdout/file/papaia; fails the start when unusable |
 
 ---
 
@@ -230,7 +230,7 @@ See `src/.env.example` for the full list and descriptions.
 | `PAPERLESS_GATE_SECRET_FILE` | — | Optional. Secret file of a gate in front of Paperless; sent as `X-Papaia-Gate`, read anew per request, never logged. |
 | `PAPERLESS_RETENTION_FIELD` | `Retain until` | Custom field (date) with a document's retention date; `delete_document` refuses while it runs. Empty keeps the default. |
 | `PAPERLESS_RETENTION_TABLE` | — | Optional. YAML table document type id → years from the end of the `created` year; read anew per check; malformed refuses every deletion. |
-| `AUDIT_SINK` | `off` | Audit rows of write/delete calls: `off`, `stderr`, `file`, `papaia`. A configured sink that cannot work stops the start. |
+| `AUDIT_SINK` | `off` | Audit rows of write/delete calls: `off`, `stdout`, `file`, `papaia`. A configured sink that cannot work stops the start. |
 | `AUDIT_OUTBOX` | — | Outbox file (sinks `file`, `papaia`); persistent volume, counter in `<outbox>.seq`. |
 | `AUDIT_INGEST_URL` | — | https ingest endpoint of the papaia audit service (sink `papaia`). |
 | `AUDIT_CLIENT_DIR` | `/run/papaia/audit` | `client.crt`, `client.key`, `ca.crt` for the sink `papaia`. |

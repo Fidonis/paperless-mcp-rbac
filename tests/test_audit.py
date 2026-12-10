@@ -317,13 +317,20 @@ def test_a_configured_sink_that_cannot_work_stops_the_start() -> None:
 
 
 @respx.mock
-async def test_stderr_sink(mcp_client, capsys) -> None:
+async def test_stdout_sink_carries_rows_only(mcp_client, capsys) -> None:
     respx.post(f"{PAPERLESS}/api/tags/").mock(return_value=httpx.Response(201, json={"id": 31}))
-    async with mcp_client(make_settings(None, audit_sink="stderr"), claims=PERSON) as mcp:
+    async with mcp_client(make_settings(None, audit_sink="stdout"), claims=PERSON) as mcp:
         await mcp.call("create_tag", {"name": "x"})
-    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1
     validate_submission(json.loads(lines[0]))
+
+
+def test_the_former_sink_name_stderr_is_refused() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        make_settings(None, audit_sink="stderr")
 
 
 async def test_the_delivery_runs_with_the_app(mcp_client, outbox: Path, tmp_path: Path, monkeypatch) -> None:

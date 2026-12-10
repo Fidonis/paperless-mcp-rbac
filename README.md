@@ -61,7 +61,7 @@ src/                       # uv project: the FastMCP server
     rows.py                # row validation, correlation ids, event time
     outbox.py              # outbox file with gapless source_seq (file lock, fsync)
     delivery.py            # delivery of the outbox to the papaia audit service (mTLS)
-    sink.py                # AUDIT_SINK: off, stderr, file, papaia
+    sink.py                # AUDIT_SINK: off, stdout, file, papaia
   mcp_app/                 # named `mcp_app` to avoid shadowing the installed `mcp` SDK
     server.py              # FastMCP instance + Starlette app wiring
     middleware.py          # ASGI auth middleware: validate OIDC, attach claims
@@ -136,7 +136,7 @@ Important variables:
 | `PAPERLESS_GATE_SECRET_FILE` | — (unset) | File with the secret of a gate in front of Paperless; when set, every Paperless request carries it in `X-Papaia-Gate` |
 | `PAPERLESS_RETENTION_FIELD` | `Retain until` | Name of the Paperless custom field (data type date) holding a document's retention date, see [Retention](#retention) |
 | `PAPERLESS_RETENTION_TABLE` | — (unset) | Optional YAML file mapping document type ids to retention periods in years, see [Retention](#retention) |
-| `AUDIT_SINK` | `off` | Where the audit rows of write and delete calls go: `off`, `stderr`, `file` or `papaia`, see [Audit](#audit) |
+| `AUDIT_SINK` | `off` | Where the audit rows of write and delete calls go: `off`, `stdout`, `file` or `papaia`, see [Audit](#audit) |
 | `AUDIT_OUTBOX` | — (unset) | Outbox file of the sinks `file` and `papaia` (JSON lines), on a persistent volume |
 | `AUDIT_INGEST_URL` | — (unset) | Ingest endpoint of the papaia audit service (sink `papaia`, https only) |
 | `AUDIT_CLIENT_DIR` | `/run/papaia/audit` | Directory with `client.crt`, `client.key` and `ca.crt` for the sink `papaia` |
@@ -350,7 +350,7 @@ the token.
 | `AUDIT_SINK` | Rows go to |
 |---|---|
 | `off` | nowhere (default) |
-| `stderr` | standard error, one JSON line per row, numbered per process |
+| `stdout` | standard output, one JSON line per row (`"format":"papaia.audit/1"`), numbered per process; the server logs to standard error, so standard output carries rows only |
 | `file` | the outbox `AUDIT_OUTBOX`, for a log shipper or a later delivery |
 | `papaia` | the outbox `AUDIT_OUTBOX`, delivered to the papaia audit service at `AUDIT_INGEST_URL` with the client certificate in `AUDIT_CLIENT_DIR` |
 
