@@ -175,16 +175,18 @@ def register_tools(
     async def list_custom_fields() -> dict[str, Any]:
         """List the custom fields visible to the authenticated user: id, name and
         data type of each (for example to find the id of a retention date field).
+
+        ``count`` is the number of visible fields; at most 1000 are listed, and
+        ``truncated`` is true when there are more.
         """
         async with client() as c:
-            data = await api.list_custom_fields(c)
-        rows = data.get("results") if isinstance(data, dict) else None
+            rows, total, truncated = await api.list_custom_fields(c)
         fields = [
             {"id": row.get("id"), "name": row.get("name"), "data_type": row.get("data_type")}
-            for row in rows or []
+            for row in rows
             if isinstance(row, dict)
         ]
-        return {"count": len(fields), "results": fields}
+        return {"count": total, "results": fields, "truncated": truncated}
 
     async def get_notes(id: int) -> dict[str, Any]:
         """List notes attached to a document."""

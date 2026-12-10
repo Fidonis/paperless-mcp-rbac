@@ -161,10 +161,42 @@ async def list_document_types(client: httpx.AsyncClient) -> Any:
     return _handle_response(response)
 
 
-async def list_custom_fields(client: httpx.AsyncClient) -> Any:
-    """The custom fields the caller may view, in one page."""
-    response = await client.get("/api/custom_fields/", params={"page_size": CUSTOM_FIELDS_MAX})
-    return _handle_response(response)
+CUSTOM_FIELDS_PAGE = 250
+
+
+async def list_custom_fields(
+    client: httpx.AsyncClient, *, limit: int = CUSTOM_FIELDS_MAX
+) -> tuple[list[Any], int, bool]:
+    """The custom fields the caller may view, page by page up to ``limit``:
+    ``(rows, total, truncated)``, ``total`` as Paperless counts them.
+
+    Pages are asked for by number; a ``next`` URL of the answer is never followed.
+    """
+    rows: list[Any] = []
+    total: int | None = None
+    page = 1
+    while True:
+        response = await client.get(
+            "/api/custom_fields/",
+            params={"page": page, "page_size": CUSTOM_FIELDS_PAGE, "ordering": "id"},
+        )
+        data = _handle_response(response)
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            break
+        count = data.get("count")
+        if page == 1 and isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            total = count
+        rows.extend(results)
+        if len(rows) >= limit:
+            break
+        if not data.get("next") or not results:
+            break
+        page += 1
+    if total is None:
+        total = len(rows)
+    truncated = len(rows) > limit or total > limit
+    return rows[:limit], total, truncated
 
 
 async def find_custom_fields(client: httpx.AsyncClient, *, name: str) -> Any:

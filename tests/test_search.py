@@ -168,8 +168,50 @@ async def test_list_custom_fields_answers_id_name_and_data_type(mcp_client) -> N
             {"id": 5, "name": "Retain until", "data_type": "date"},
             {"id": 6, "name": "Cost centre", "data_type": "select"},
         ],
+        "truncated": False,
     }
-    assert route.calls.last.request.url.params["page_size"] == "1000"
+    params = route.calls.last.request.url.params
+    assert (params["page"], params["page_size"], params["ordering"]) == ("1", "250", "id")
+    assert route.call_count == 1
+
+
+def _field_pages(total: int) -> respx.Route:
+    def answer(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        size = int(request.url.params["page_size"])
+        ids = range((page - 1) * size + 1, min(page * size, total) + 1)
+        more = page * size < total
+        return httpx.Response(200, json={
+            "count": total,
+            # A next URL elsewhere is never followed; pages go by number.
+            "next": "http://elsewhere.test/api/custom_fields/?page=99" if more else None,
+            "results": [{"id": i, "name": f"f{i}", "data_type": "string"} for i in ids],
+        })
+
+    return respx.get(f"{PAPERLESS}/api/custom_fields/").mock(side_effect=answer)
+
+
+@pytest.mark.parametrize(("total", "pages", "listed", "truncated"),
+                         [(600, 3, 600, False), (1000, 4, 1000, False), (1300, 4, 1000, True)])
+@respx.mock
+async def test_list_custom_fields_reads_every_page_up_to_1000(
+    mcp_client, total: int, pages: int, listed: int, truncated: bool
+) -> None:
+    route = _field_pages(total)
+    async with mcp_client(make_settings(None)) as mcp:
+        result = (await mcp.call("list_custom_fields", {}))["structuredContent"]
+    assert (result["count"], len(result["results"]), result["truncated"]) == (total, listed, truncated)
+    assert [r["id"] for r in result["results"]] == list(range(1, listed + 1))
+    assert route.call_count == pages
+    assert [c.request.url.params["page"] for c in route.calls] == [str(p) for p in range(1, pages + 1)]
+
+
+@respx.mock
+async def test_list_custom_fields_without_a_result_list(mcp_client) -> None:
+    respx.get(f"{PAPERLESS}/api/custom_fields/").mock(return_value=httpx.Response(200, json=["x"]))
+    async with mcp_client(make_settings(None)) as mcp:
+        result = (await mcp.call("list_custom_fields", {}))["structuredContent"]
+    assert result == {"count": 0, "results": [], "truncated": False}
 
 
 @pytest.mark.parametrize(("status", "message"), [(403, "forbidden"), (404, "not_found")])

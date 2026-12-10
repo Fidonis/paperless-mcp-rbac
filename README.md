@@ -188,7 +188,7 @@ counts as left out. The MCP tool annotations follow the declared effect (`read`,
 | `list_tags()` | `GET /api/tags/` |
 | `list_correspondents()` | `GET /api/correspondents/` |
 | `list_document_types()` | `GET /api/document_types/` |
-| `list_custom_fields()` | `GET /api/custom_fields/` — `{count, results}` with `id`, `name` and `data_type` of each field |
+| `list_custom_fields()` | `GET /api/custom_fields/` — `{count, results, truncated}`: `id`, `name` and `data_type` of each field, read page by page; `count` is the number of visible fields, at most 1000 are listed (`truncated` true when there are more) |
 | `get_notes(id)` | `GET /api/documents/{id}/notes/` |
 
 `page_size` is 1 to 100. For LLM use, prefer `get_document_content` over
