@@ -16,6 +16,7 @@ fails after the call is logged by its reason; the answer of the call stands.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -117,6 +118,9 @@ def outcome(error: BaseException | None) -> tuple[str, str | None]:
     """``(result, error_code)`` of a call."""
     if error is None:
         return "allowed", None
+    if isinstance(error, asyncio.CancelledError):
+        # The caller went away; whether Paperless made the change is unknown.
+        return "error", "cancelled"
     if isinstance(error, ToolError):
         head = str(error).split(":", 1)[0].strip()
         code = head if _CODE.fullmatch(head) else "refused"

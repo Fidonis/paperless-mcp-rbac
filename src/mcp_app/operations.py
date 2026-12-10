@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+import anyio
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import FunctionTool, ToolResult
 from jsonschema import Draft202012Validator, FormatChecker
@@ -163,7 +164,7 @@ class DeclaredTool(FunctionTool):
 
     With a recorder, every call of an operation whose effect is ``write``,
     ``send`` or ``delete`` leaves exactly one audit row, whether it succeeds,
-    is refused (also for invalid input) or fails.
+    is refused (also for invalid input), fails or is cancelled.
     """
 
     _operation: Operation | None = PrivateAttr(default=None)
@@ -176,10 +177,15 @@ class DeclaredTool(FunctionTool):
         await recorder.ready()
         try:
             result = await self._checked_run(arguments)
-        except Exception as exc:
-            await recorder.record(operation, arguments, None, exc)
+        except BaseException as exc:
+            # Also a cancelled call (the client went away) may have taken effect
+            # in Paperless already; its row is written before the cancellation
+            # goes on.
+            with anyio.CancelScope(shield=True):
+                await recorder.record(operation, arguments, None, exc)
             raise
-        await recorder.record(operation, arguments, result, None)
+        with anyio.CancelScope(shield=True):
+            await recorder.record(operation, arguments, result, None)
         return result
 
     async def _checked_run(self, arguments: dict[str, Any]) -> ToolResult:

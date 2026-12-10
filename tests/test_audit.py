@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 import respx
@@ -384,3 +385,42 @@ def test_subject_keeps_ids_and_pseudonymises_the_rest() -> None:
     assert subject("").startswith("sha256:")
     assert subject("eyJhbGciOiJIUzI1NiJ9.e30").startswith("sha256:")
 
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.recorded: list[tuple[str, BaseException | None]] = []
+
+    async def ready(self) -> None:
+        return None
+
+    async def record(self, operation: Any, arguments: Any, result: Any, error: Any) -> None:
+        # Awaits like the real recorder (a thread hop); must survive the cancellation.
+        await asyncio.sleep(0.01)
+        self.recorded.append((operation.name, error))
+
+
+async def test_a_cancelled_call_still_leaves_its_row() -> None:
+    from mcp_app.operations import declared_tool
+
+    started, deleted = asyncio.Event(), asyncio.Event()
+
+    async def delete_document(id: int) -> dict[str, Any]:
+        deleted.set()  # Paperless already deleted it when the caller goes away
+        started.set()
+        await asyncio.sleep(10)
+        return {"deleted": True}
+
+    recorder = _Recorder()
+    tool = declared_tool(delete_document, recorder=recorder)
+    # A cancel scope, as the server cancels a request: every later await of the
+    # cancelled task is cancelled too, unless shielded.
+    async with anyio.create_task_group() as group:
+        group.start_soon(tool.run, {"id": 12})
+        await started.wait()
+        group.cancel_scope.cancel()
+    assert deleted.is_set()
+    assert len(recorder.recorded) == 1
+    name, error = recorder.recorded[0]
+    assert name == "delete_document" and isinstance(error, asyncio.CancelledError)
+    assert outcome(error) == ("error", "cancelled")
