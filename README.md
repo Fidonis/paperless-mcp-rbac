@@ -298,13 +298,16 @@ reason), and every deletion is refused until it is fixed.
 While a retention period runs, `update_document` refuses (`retention_active`, nothing
 changed) a change of `custom_fields` or `document_type` that would remove the retention
 date or bring it forward: clearing or emptying the retention field, an earlier date, or
-a document type with no or a shorter period. A later date is accepted. `custom_fields` naming the same field more than once is refused
-with `invalid_input` before Paperless is asked. When the current
-or the resulting date cannot be told for certain, the change is refused with the
-`retention_invalid` / `retention_unverifiable` error as above. Tags, title, owner and
-correspondent do not take part in the retention and are not checked. A retention date
-that cannot be read (for example a malformed field value) is corrected in Paperless
-itself, not through this server.
+a document type with no or a shorter period. A later date is accepted. `custom_fields`
+naming the same field more than once is refused with `invalid_input` before Paperless
+is asked. When the current or the resulting date cannot be told for certain, the change
+is refused with the `retention_invalid` / `retention_unverifiable` error as above. So
+while the retention table is missing, unreadable or malformed, or for an account that
+may not view custom fields (on a document carrying custom fields), every
+`update_document` call that changes `custom_fields` or `document_type` is refused (fail
+closed). Tags, title, owner and correspondent do not take part in the retention and are
+not checked. A retention date that cannot be read (for example a malformed field value)
+is corrected in Paperless itself, not through this server.
 
 `get_document_metadata` adds `retention: {until, source, active, error}`: the effective
 date (`YYYY-MM-DD` or null), where it comes from (`field` or `table`), whether
@@ -315,7 +318,11 @@ the document, never its content.
 This is a technical safeguard against early deletion through this server, not legal
 advice. Which periods apply to which records is the operator's decision; example periods
 are no warranty. Deletion in the Paperless web interface or through its API directly is
-not covered.
+not covered, and neither is a change of the retention field or the document type made
+there or by a Paperless workflow (for example a "Removal" action triggered by an update
+or a tag added through this server): such a change can clear the retention field outside
+this server, and a later `delete_document` then sees the date as it is. Restrict those
+rights and workflows in Paperless where the retention matters.
 
 ### Audit
 
