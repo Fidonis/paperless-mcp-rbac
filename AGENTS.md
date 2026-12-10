@@ -36,7 +36,7 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/config.py` | Pydantic settings — all tunable knobs, read from `.env` |
 | `src/main.py` | Uvicorn entry point |
 | `src/auth/oidc.py` | `OIDCValidator`: JWKS caching, signature/expiry/audience/issuer checks |
-| `src/auth/models.py` | `OIDCClaims` Pydantic model (`sub`, `preferred_username`) |
+| `src/auth/models.py` | `OIDCClaims` Pydantic model (`sub`, `preferred_username`, and `azp`, session, token times for audit rows) |
 | `src/mcp_app/middleware.py` | `OIDCAuthMiddleware`: ASGI middleware wiring auth into every request |
 | `src/mcp_app/server.py` | `create_app()`: assembles middleware + FastMCP app |
 | `src/mcp_app/tools.py` | `register_tools()`: the 20 tools, each registered as its declared operation |
@@ -47,6 +47,11 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
 | `src/paperless/api.py` | Typed async wrappers for the Paperless REST API |
 | `src/paperless/retention.py` | `RetentionPolicy`: a document's retention date (custom field, retention table); fails closed |
+| `src/mcp_app/audit_trail.py` | `AuditTrail`: the audit row of a write or delete call (outcome, object, caller) |
+| `src/audit/rows.py` | `validate_submission()`: checks a row against the vendored `audit.v1.schema.json` (papaia.audit/1 1.4.0) |
+| `src/audit/outbox.py` | `Outbox`: JSON-lines outbox, gapless `source_seq` under a file lock, counter in `<outbox>.seq` |
+| `src/audit/delivery.py` | `Delivery`: sends the outbox to the papaia audit service, removes acknowledged rows only |
+| `src/audit/sink.py` | `build_sink()`: `AUDIT_SINK` off/stderr/file/papaia; fails the start when unusable |
 
 ---
 
@@ -188,7 +193,11 @@ PRs are **squash-merged**. The PR title becomes the sole commit on `main`.
    declaration to `src/mcp_app/operations.json`; `tools/list` reports that schema and
    every call is checked against it. A changed input schema is a new `version` of the
    operation next to the old one; the server serves the highest version, which must read
-   every input of an earlier version the same way.
+   every input of an earlier version the same way. Every operation names its
+   `data_class_max`; a `write`, `send` or `delete` operation also names its `resource`
+   (`type`, and `id_field` unless it creates the object), which its audit rows use.
+   Refusals use a `ToolError` whose message starts with a code (`<code>: …`); add a new
+   refusal code to `DENIED_CODES` in `src/mcp_app/audit_trail.py`.
 2. Add a typed async wrapper in `src/paperless/api.py` (follow the existing pattern).
 3. Add the tool function to `register_tools()` in `src/mcp_app/tools.py` and to its
    `tools` list; it is registered with `declared_tool()` under its declared name. Its
@@ -221,6 +230,11 @@ See `src/.env.example` for the full list and descriptions.
 | `PAPERLESS_GATE_SECRET_FILE` | — | Optional. Secret file of a gate in front of Paperless; sent as `X-Papaia-Gate`, read anew per request, never logged. |
 | `PAPERLESS_RETENTION_FIELD` | `Retain until` | Custom field (date) with a document's retention date; `delete_document` refuses while it runs. Empty keeps the default. |
 | `PAPERLESS_RETENTION_TABLE` | — | Optional. YAML table document type id → years from the end of the `created` year; read anew per check; malformed refuses every deletion. |
+| `AUDIT_SINK` | `off` | Audit rows of write/delete calls: `off`, `stderr`, `file`, `papaia`. A configured sink that cannot work stops the start. |
+| `AUDIT_OUTBOX` | — | Outbox file (sinks `file`, `papaia`); persistent volume, counter in `<outbox>.seq`. |
+| `AUDIT_INGEST_URL` | — | https ingest endpoint of the papaia audit service (sink `papaia`). |
+| `AUDIT_CLIENT_DIR` | `/run/papaia/audit` | `client.crt`, `client.key`, `ca.crt` for the sink `papaia`. |
+| `AUDIT_SOURCE` | `mcp-paperless` | `writer` of the rows; source name of the client certificate. |
 | `MCP_HOST` | `0.0.0.0` | Bind address. |
 | `MCP_PORT` | `8000` | Listen port. |
 | `LOG_LEVEL` | `INFO` | Python logging level. |

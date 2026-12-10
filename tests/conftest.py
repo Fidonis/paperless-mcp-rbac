@@ -122,11 +122,15 @@ def error_text(result: dict[str, Any]) -> str:
 def mcp_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[..., Any]:
-    """``async with mcp_client(settings, username="anna") as client`` over the real app."""
+    """``async with mcp_client(settings, username="anna") as client`` over the real app;
+    ``claims`` replaces the claims of the stubbed token check."""
 
     @asynccontextmanager
-    async def connect(settings: Settings, username: str = "anna") -> AsyncIterator[McpClient]:
-        claims = OIDCClaims(sub="sub-" + username, preferred_username=username)
+    async def connect(
+        settings: Settings, username: str = "anna", claims: OIDCClaims | None = None
+    ) -> AsyncIterator[McpClient]:
+        if claims is None:
+            claims = OIDCClaims(sub="sub-" + username, preferred_username=username)
         monkeypatch.setattr(OIDCValidator, "validate", AsyncMock(return_value=claims))
         app = create_app(settings)
         transport = httpx.ASGITransport(app=app)

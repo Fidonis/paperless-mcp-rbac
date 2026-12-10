@@ -56,12 +56,19 @@ src/                       # uv project: the FastMCP server
     gate.py                # gate secret file, read anew for every request
     api.py                 # typed REST wrappers + error mapping
     retention.py           # retention date of a document (custom field, retention table)
+  audit/                   # audit rows (papaia.audit/1): format, outbox, delivery, sinks
+    audit.v1.schema.json   # vendored copy of the papaia.audit/1 schema 1.4.0
+    rows.py                # row validation, correlation ids, event time
+    outbox.py              # outbox file with gapless source_seq (file lock, fsync)
+    delivery.py            # delivery of the outbox to the papaia audit service (mTLS)
+    sink.py                # AUDIT_SINK: off, stderr, file, papaia
   mcp_app/                 # named `mcp_app` to avoid shadowing the installed `mcp` SDK
     server.py              # FastMCP instance + Starlette app wiring
     middleware.py          # ASGI auth middleware: validate OIDC, attach claims
     operations.json        # declared operations: names, effects, input schemas
     operations.py          # declared tools: schema check before every call
     access.py              # describe_access / check_access: the caller's own rights
+    audit_trail.py         # the audit row of a write or delete call
     tools.py               # MCP tools (read + write + standard operations)
 
 docker/
@@ -78,6 +85,10 @@ tests/
   test_search.py           # filters of search_documents, list_custom_fields
   test_tags.py             # add_tags / remove_tags
   test_retention.py        # retention check of delete_document, retention in get_document_metadata
+  test_audit.py            # audit rows of tool calls
+  test_audit_outbox.py     # audit format, outbox numbering, delivery, sinks
+  fixtures/
+    audit.v1.vectors.json  # test vectors of the papaia.audit/1 format
 ```
 
 ## Setup
@@ -125,6 +136,11 @@ Important variables:
 | `PAPERLESS_GATE_SECRET_FILE` | — (unset) | File with the secret of a gate in front of Paperless; when set, every Paperless request carries it in `X-Papaia-Gate` |
 | `PAPERLESS_RETENTION_FIELD` | `Retain until` | Name of the Paperless custom field (data type date) holding a document's retention date, see [Retention](#retention) |
 | `PAPERLESS_RETENTION_TABLE` | — (unset) | Optional YAML file mapping document type ids to retention periods in years, see [Retention](#retention) |
+| `AUDIT_SINK` | `off` | Where the audit rows of write and delete calls go: `off`, `stderr`, `file` or `papaia`, see [Audit](#audit) |
+| `AUDIT_OUTBOX` | — (unset) | Outbox file of the sinks `file` and `papaia` (JSON lines), on a persistent volume |
+| `AUDIT_INGEST_URL` | — (unset) | Ingest endpoint of the papaia audit service (sink `papaia`, https only) |
+| `AUDIT_CLIENT_DIR` | `/run/papaia/audit` | Directory with `client.crt`, `client.key` and `ca.crt` for the sink `papaia` |
+| `AUDIT_SOURCE` | `mcp-paperless` | Name of this server in the rows (`writer`); for the sink `papaia` the source name of its client certificate |
 | `MCP_HOST` | `0.0.0.0` | Listen address |
 | `MCP_PORT` | `8000` | Listen port |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
@@ -290,6 +306,61 @@ advice. Which periods apply to which records is the operator's decision; example
 are no warranty. Deletion in the Paperless web interface or through its API directly is
 not covered.
 
+### Audit
+
+With `AUDIT_SINK` set, every call of a tool with effect `write` or `delete`
+(`upload_document`, `update_document`, `add_tags`, `remove_tags`, `delete_document`,
+`add_note`, `create_tag`, `create_correspondent`) leaves exactly one audit row, whether
+it succeeds, is refused or fails. Reads and the standard operations leave none. Auditing
+is off by default, so the server runs on its own without any of this.
+
+A row has the format `papaia.audit/1` and is checked against the form `submission` of
+its schema before it is written; `src/audit/audit.v1.schema.json` is a copy of version
+1.4.0 of that schema from the papaia platform kit (MIT license). A row names:
+
+- the operation, its effect, its catalog entry (`paperless.documents`) and the highest
+  data class it can touch (`data_class`, from `operations.json`);
+- `result`: `allowed`, `denied` (invalid input, `forbidden`, `not_found`,
+  `paperless_unknown_user`, `unknown_tags`, `retention_*`) or `error` (Paperless
+  unreachable, a timeout, an unexpected status, the gate secret); `error_code` the code;
+- `object_ref`: the id of the document acted on, the id of a created tag or
+  correspondent, or the consumption task of an upload;
+- the caller: `sub` of the token (a SHA-256 pseudonym when the format cannot hold it),
+  `azp` (`unknown` when the token has none), `identity_kind` `person` when the token
+  carries a session (`sid`), otherwise `service` with `service_account` = `azp`; the
+  token's `iat`, `auth_time` and remaining lifetime;
+- `correlation_id`: the caller's `X-Papaia-Correlation-Id` when the format accepts it,
+  otherwise a new UUIDv7; Paperless receives the same id.
+
+A row never carries a title, a note, a search text, document content, the user name or
+the token.
+
+| `AUDIT_SINK` | Rows go to |
+|---|---|
+| `off` | nowhere (default) |
+| `stderr` | standard error, one JSON line per row, numbered per process |
+| `file` | the outbox `AUDIT_OUTBOX`, for a log shipper or a later delivery |
+| `papaia` | the outbox `AUDIT_OUTBOX`, delivered to the papaia audit service at `AUDIT_INGEST_URL` with the client certificate in `AUDIT_CLIENT_DIR` |
+
+The outbox is a JSON-lines file (mode 0600, directory 0700). Its rows are numbered by
+`source_seq` without gaps from 1, under a file lock, so concurrent calls and several
+processes sharing the file never take the same number; the counter lives next to it in
+`<outbox>.seq` and keeps the numbering across restarts and after delivered rows are
+removed. Keep both files on a persistent volume and never edit them.
+
+With `papaia`, a background thread sends the rows in order (up to 500 per request,
+`application/x-ndjson`, mutual TLS) and removes only rows the service acknowledged. While
+the service is unreachable or refuses, the rows stay in the outbox and are sent again
+with backoff (1 to 60 seconds); a repeated row is acknowledged by the service again, not
+stored twice. Failures are logged by code only, never with a row.
+
+A configured sink that cannot work (no `AUDIT_OUTBOX`, an outbox that cannot be created
+or is damaged, an ingest URL that is not https, a client directory without a usable
+certificate) stops the server at start. When the outbox becomes unusable while the
+server runs, write and delete calls are refused with `audit_unavailable` before they
+change anything. A row that cannot be written after a call succeeded is logged as an
+error; the answer of the call stands.
+
 ### Standard operations: your own rights
 
 `describe_access` and `check_access` answer with the rights of the person in the token,
@@ -328,6 +399,7 @@ would allow.
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
 | `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
 | `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document` refused, see [Retention](#retention). |
+| `audit_unavailable: …` | Auditing is on, but the outbox cannot take the row of this call; nothing was changed, see [Audit](#audit). |
 
 ## Security
 
@@ -388,6 +460,8 @@ works on the bearer token alone as before.
 - `/health` is open; every other path requires a valid Bearer token.
 - Token claims (including `preferred_username`) are never written to logs. Request URLs
   to Paperless, which can carry a search text, are logged only with `LOG_LEVEL=DEBUG`.
+- Audit rows name the caller by the token's `sub`, never by the user name, and never
+  contain the token.
 - The server holds no Paperless admin credentials. A missing or invalid OIDC token
   results in a 401 before any Paperless call is made.
 

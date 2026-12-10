@@ -24,6 +24,11 @@ services:
     # A retention table for delete_document: mount its directory read-only and
     # set PAPERLESS_RETENTION_TABLE=/etc/paperless-mcp/retention.yaml in .env:
     #   - ./retention:/etc/paperless-mcp:ro
+    # Audit rows (AUDIT_SINK=file or papaia): keep the outbox on a volume writable
+    # by uid 999 and set AUDIT_OUTBOX=/var/lib/paperless-mcp/audit/outbox.jsonl;
+    # for papaia also mount the client certificate directory read-only:
+    #   - ./audit:/var/lib/paperless-mcp/audit
+    #   - ./audit-client:/run/papaia/audit:ro
     healthcheck:
       test:
         - CMD
