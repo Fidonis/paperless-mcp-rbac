@@ -278,14 +278,28 @@ class RetentionPolicy:
         rows = response.get("results") if isinstance(response, dict) else None
         if not isinstance(rows, list):
             raise RetentionError(RETENTION_INVALID, "Paperless answered malformed custom fields")
+        # Paperless matched the name ignoring case. A field whose name differs only
+        # in case is no proof that the document has no retention date, so it
+        # refuses instead of being passed over.
+        wanted = self.field_name.casefold()
         matches = [
-            row for row in rows if isinstance(row, dict) and row.get("name") == self.field_name
+            row
+            for row in rows
+            if isinstance(row, dict)
+            and isinstance(row.get("name"), str)
+            and row["name"].casefold() == wanted
         ]
         if not matches:
             return None
         if len(matches) > 1 or not _is_int(matches[0].get("id")):
             raise RetentionError(
                 RETENTION_INVALID, f"the custom field {self.field_name!r} is not unique"
+            )
+        if matches[0]["name"] != self.field_name:
+            raise RetentionError(
+                RETENTION_INVALID,
+                f"the custom field {self.field_name!r} exists only in a different case "
+                f"({matches[0]['name']!r}); rename it or set PAPERLESS_RETENTION_FIELD",
             )
         data_type = matches[0].get("data_type")
         return matches[0]["id"], data_type if isinstance(data_type, str) else None

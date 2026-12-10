@@ -289,7 +289,7 @@ deleted as before. Whenever the date cannot be told for certain, the deletion is
 | Error | Cause |
 |---|---|
 | `retention_active: document <id> is kept until <date> (retention field\|table); nothing was deleted` | The retention date is today or later. |
-| `retention_invalid: …` | The field value is not a date, the retention field is not of data type date or not unique, the table is missing, unreadable or malformed (not YAML, a key that is not a document type id or given twice, a period that is not 1 to 200 whole years), or the table applies and the document has no usable `created` date. |
+| `retention_invalid: …` | The field value is not a date, the retention field is not of data type date, not unique or exists only with its name in another case, the table is missing, unreadable or malformed (not YAML, a key that is not a document type id or given twice, a period that is not 1 to 200 whole years), or the table applies and the document has no usable `created` date. |
 | `retention_unverifiable: …` | The document carries custom fields, but Paperless does not let the caller look up custom fields, so the retention field cannot be identified. Give the account the permission to view custom fields. |
 
 A missing, unreadable or malformed table is also logged at start (the file name and the

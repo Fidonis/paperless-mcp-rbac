@@ -132,10 +132,30 @@ async def test_other_custom_fields_do_not_count(mcp_client) -> None:
 
 
 @respx.mock
-async def test_a_paperless_without_the_field_has_no_field_date(mcp_client) -> None:
-    # Only a field whose name matches exactly counts, not one differing in case.
+async def test_a_field_named_in_another_case_refuses(mcp_client) -> None:
+    # Paperless matches the name ignoring case; such a field is not passed over.
     other_case = {"id": 5, "name": "retain until", "data_type": "date"}
     _, _, delete = _paperless(_document(field="2099-01-01"), fields=[other_case])
+    text = error_text(await _delete(mcp_client, make_settings(None)))
+    assert text == (
+        "retention_invalid: the custom field 'Retain until' exists only in a different case "
+        "('retain until'); rename it or set PAPERLESS_RETENTION_FIELD"
+    )
+    assert delete.call_count == 0
+
+
+@respx.mock
+async def test_the_exact_name_among_case_variants_is_not_unique(mcp_client) -> None:
+    other_case = {"id": 6, "name": "RETAIN UNTIL", "data_type": "date"}
+    _, _, delete = _paperless(_document(field="2020-01-01"), fields=[RETAIN_UNTIL, other_case])
+    text = error_text(await _delete(mcp_client, make_settings(None)))
+    assert text == "retention_invalid: the custom field 'Retain until' is not unique"
+    assert delete.call_count == 0
+
+
+@respx.mock
+async def test_a_paperless_without_the_field_has_no_field_date(mcp_client) -> None:
+    _, _, delete = _paperless(_document(field="2099-01-01"), fields=[])
     assert (await _delete(mcp_client, make_settings(None)))["structuredContent"] == {"deleted": True}
     assert delete.call_count == 1
 
