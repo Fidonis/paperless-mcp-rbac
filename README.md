@@ -360,6 +360,12 @@ processes sharing the file never take the same number; the counter lives next to
 `<outbox>.seq` and keeps the numbering across restarts and after delivered rows are
 removed. Keep both files on a persistent volume and never edit them.
 
+With `file`, nothing removes rows from the outbox; it grows until it is moved away. Do
+not truncate or rotate it while the server runs (`copytruncate` and similar take no
+lock and can lose rows). To rotate, stop the server, move the outbox file (not
+`<outbox>.seq`), and start it again: it creates a new outbox and continues the numbering
+from the counter.
+
 With `papaia`, a background thread sends the rows in order (up to 500 per request,
 `application/x-ndjson`, mutual TLS) and removes only rows the service acknowledged. While
 the service is unreachable or refuses, the rows stay in the outbox and are sent again
