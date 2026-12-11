@@ -141,6 +141,38 @@ def test_extract_claims_sub_not_string_raises():
         _extract_claims({"sub": 123})
 
 
+def test_extract_claims_for_the_audit_row():
+    before = int(time.time())
+    claims = _extract_claims(
+        {
+            "sub": "user-id",
+            "azp": "librechat",
+            "sid": "5c1f-session",
+            "iat": 1765360000,
+            "auth_time": 1765359000.0,
+            "exp": 1765360300,
+        }
+    )
+    assert claims.azp == "librechat"
+    assert claims.session is True
+    assert (claims.iat, claims.auth_time, claims.exp) == (1765360000, 1765359000, 1765360300)
+    assert claims.checked_at is not None and claims.checked_at >= before
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"sub": "svc"},
+        {"sub": "svc", "azp": "", "sid": "", "iat": "1765360000", "auth_time": True, "exp": -1},
+        {"sub": "svc", "azp": 7, "sid": None, "iat": float("nan"), "exp": float("inf")},
+    ],
+)
+def test_extract_claims_unknown_values_stay_unknown(payload):
+    claims = _extract_claims(payload)
+    assert claims.azp is None and claims.session is False
+    assert claims.iat is None and claims.auth_time is None and claims.exp is None
+
+
 # ---------------------------------------------------------------------------
 # Section 2: _algorithm_for_key (pure function)
 # ---------------------------------------------------------------------------

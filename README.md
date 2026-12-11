@@ -55,12 +55,20 @@ src/                       # uv project: the FastMCP server
     client.py              # per-request httpx.AsyncClient with remote-user (and gate) header
     gate.py                # gate secret file, read anew for every request
     api.py                 # typed REST wrappers + error mapping
+    retention.py           # retention date of a document (custom field, retention table)
+  audit/                   # audit rows (papaia.audit/1): format, outbox, delivery, sinks
+    audit.v1.schema.json   # vendored copy of the papaia.audit/1 schema 1.4.0
+    rows.py                # row validation, correlation ids, event time
+    outbox.py              # outbox file with gapless source_seq (file lock, fsync)
+    delivery.py            # delivery of the outbox to the papaia audit service (mTLS)
+    sink.py                # AUDIT_SINK: off, stdout, file, papaia
   mcp_app/                 # named `mcp_app` to avoid shadowing the installed `mcp` SDK
     server.py              # FastMCP instance + Starlette app wiring
     middleware.py          # ASGI auth middleware: validate OIDC, attach claims
     operations.json        # declared operations: names, effects, input schemas
     operations.py          # declared tools: schema check before every call
     access.py              # describe_access / check_access: the caller's own rights
+    audit_trail.py         # the audit row of a write or delete call
     tools.py               # MCP tools (read + write + standard operations)
 
 docker/
@@ -73,7 +81,14 @@ tests/
   test_auth.py             # unit tests: OIDC claims, header construction, error mapping
   test_gate.py             # gate secret: every request, rotation, missing/empty file
   test_access.py           # describe_access / check_access
-  test_tools.py            # declared schemas, unchanged parameters, error mapping
+  test_tools.py            # declared schemas and versions, unchanged parameters, error mapping
+  test_search.py           # filters of search_documents, list_custom_fields
+  test_tags.py             # add_tags / remove_tags
+  test_retention.py        # retention check of delete_document, retention in get_document_metadata
+  test_audit.py            # audit rows of tool calls
+  test_audit_outbox.py     # audit format, outbox numbering, delivery, sinks
+  fixtures/
+    audit.v1.vectors.json  # test vectors of the papaia.audit/1 format
 ```
 
 ## Setup
@@ -119,6 +134,13 @@ Important variables:
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | HTTP timeout for Paperless calls in seconds |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | Maximum response size for `download_document` |
 | `PAPERLESS_GATE_SECRET_FILE` | — (unset) | File with the secret of a gate in front of Paperless; when set, every Paperless request carries it in `X-Papaia-Gate` |
+| `PAPERLESS_RETENTION_FIELD` | `Retain until` | Name of the Paperless custom field (data type date) holding a document's retention date, see [Retention](#retention) |
+| `PAPERLESS_RETENTION_TABLE` | — (unset) | Optional YAML file mapping document type ids to retention periods in years, see [Retention](#retention) |
+| `AUDIT_SINK` | `off` | Where the audit rows of write and delete calls go: `off`, `stdout`, `file` or `papaia`, see [Audit](#audit) |
+| `AUDIT_OUTBOX` | — (unset) | Outbox file of the sinks `file` and `papaia` (JSON lines), on a persistent volume |
+| `AUDIT_INGEST_URL` | — (unset) | Ingest endpoint of the papaia audit service (sink `papaia`, https only) |
+| `AUDIT_CLIENT_DIR` | `/run/papaia/audit` | Directory with `client.crt`, `client.key` and `ca.crt` for the sink `papaia` |
+| `AUDIT_SOURCE` | `mcp-paperless` | Name of this server in the rows (`writer`); for the sink `papaia` the source name of its client certificate |
 | `MCP_HOST` | `0.0.0.0` | Listen address |
 | `MCP_PORT` | `8000` | Listen port |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
@@ -139,7 +161,8 @@ docker compose -f docker/docker-compose.yml up -d
 ```
 
 This builds the image from `docker/Dockerfile` and starts the `mcp-server` container
-on port 8000 with a `/health` health-check. Every variable is documented in
+on port 8000 with a `/health` health-check (`/healthz` answers the same; it is the
+path the papaia platform's `doctor` probes). Every variable is documented in
 `docker/.env.example`.
 
 ## Tools
@@ -158,20 +181,42 @@ counts as left out. The MCP tool annotations follow the declared effect (`read`,
 
 | Tool | Paperless endpoint |
 |---|---|
-| `search_documents(query, page, page_size, ordering)` | `GET /api/documents/` |
+| `search_documents(query, page, page_size, ordering, correspondent, document_type, tags_all, added_after, added_before)` | `GET /api/documents/` |
 | `get_document(id)` | `GET /api/documents/{id}/` |
-| `get_document_metadata(id)` | `GET /api/documents/{id}/metadata/` |
+| `get_document_metadata(id)` | `GET /api/documents/{id}/metadata/`, plus `retention` (see [Retention](#retention)) |
 | `get_document_content(id)` | `GET /api/documents/{id}/` — returns `content` field (OCR text) |
 | `download_document(id)` | `GET /api/documents/{id}/download/` (size-capped) |
 | `list_tags()` | `GET /api/tags/` |
 | `list_correspondents()` | `GET /api/correspondents/` |
 | `list_document_types()` | `GET /api/document_types/` |
+| `list_custom_fields()` | `GET /api/custom_fields/` — `{count, results, truncated}`: `id`, `name` and `data_type` of each field, read page by page; `count` is the number of visible fields, at most 1000 are listed (`truncated` true when there are more) |
 | `get_notes(id)` | `GET /api/documents/{id}/notes/` |
 
 `page_size` is 1 to 100. For LLM use, prefer `get_document_content` over
 `download_document` — it returns the extracted OCR text rather than the binary file.
 `download_document` returns the file as `data_base64`. `get_notes` returns
 `{id, notes}`.
+
+#### Filters of `search_documents`
+
+`search_documents` is declared in two versions. Version 1 takes `query`, `page`,
+`page_size` and `ordering`; version 2 adds filters, all optional and combinable with each
+other and with `query`. A document is listed only when it matches every given filter, and
+only when Paperless lets the caller see it.
+
+| Parameter | Meaning | Paperless filter |
+|---|---|---|
+| `correspondent` | correspondent id (≥ 1) | `correspondent__id` |
+| `document_type` | document type id (≥ 1) | `document_type__id` |
+| `tags_all` | 1 to 100 distinct tag ids; the document carries all of them | `tags__id__all` |
+| `added_after` | ISO 8601 date-time with time zone (`2026-12-01T08:30:00Z`); documents added strictly after it | `added__gt` |
+| `added_before` | ISO 8601 date-time with time zone; documents added strictly before it | `added__lt` |
+
+The server serves version 2. A call that uses only the parameters of version 1 is
+answered exactly as before, so a consumer that pinned version 1 keeps its meaning.
+Invalid filter values (an id below 1, more than 100 or repeated tags, a date-time without
+time zone or with an impossible date, `added_before` not after `added_after`) are refused
+with `invalid_input: <field>: <rule>` before anything is sent to Paperless.
 
 ### Write tools
 
@@ -182,14 +227,169 @@ a `ToolError` with the Paperless status code.
 |---|---|
 | `upload_document(file_base64, filename, title?, correspondent?, document_type?, tags?, created?)` | `POST /api/documents/post_document/` |
 | `update_document(id, title?, tags?, correspondent?, document_type?, owner?, custom_fields?)` | `PATCH /api/documents/{id}/` |
+| `add_tags(id, tags)` | `POST /api/documents/bulk_edit/` (`modify_tags`) |
+| `remove_tags(id, tags)` | `POST /api/documents/bulk_edit/` (`modify_tags`) |
 | `delete_document(id)` | `DELETE /api/documents/{id}/` |
 | `add_note(id, note)` | `POST /api/documents/{id}/notes/` |
 | `create_tag(name, color?)` | `POST /api/tags/` |
 | `create_correspondent(name)` | `POST /api/correspondents/` |
 
+`delete_document` is refused with `retention_active` while the document's retention
+period runs, see [Retention](#retention).
+
 `upload_document` returns `{task_id}` (Paperless consumes the file in the background);
-`add_note` returns `{id, notes}`. Callers confirm the delete right with `check_access`
+`add_note` returns `{id, notes}`.
+
+`update_document` with `tags` replaces the document's **whole** tag list. To change
+single tags, use `add_tags` and `remove_tags`: `tags` is a list of 1 to 100 distinct tag
+ids, and only those tags change, so two calls that tag the same document at the same
+time both take effect. Both are idempotent (`retry: idempotent`): adding a tag the
+document carries or removing one it does not carry succeeds and changes nothing. Before
+anything changes, the server checks that the caller can see and change the document
+(`not_found` or `forbidden` otherwise) and can see every tag (`unknown_tags: <ids>`
+otherwise); Paperless checks the rights once more. Paperless also adds the parent tags of
+a nested tag and removes the child tags of a removed one. The answer is
+`{id, added, removed}`, plus `task_id` when Paperless runs the change as a task
+(Paperless 3). Callers confirm the right `write` with `check_access` first, as for
+`update_document`. Callers confirm the delete right with `check_access`
 before `delete_document` (the catalog marks it `server_and_check_access`).
+
+### Retention
+
+`delete_document` refuses to delete a document whose retention period runs. The check
+runs in this server for every call, whoever calls and whatever the caller confirmed
+before; nothing is deleted when it refuses.
+
+The retention date of a document comes from:
+
+1. the Paperless custom field named `PAPERLESS_RETENTION_FIELD` (default `Retain until`,
+   data type date): its value is the last day the document is kept;
+2. when that field is empty or the document does not carry it, the retention table
+   `PAPERLESS_RETENTION_TABLE`, if one is set: the period of the document's type in whole
+   years, counted from the end of the calendar year of its `created` date. A period of 10
+   years keeps a document created on 2026-03-01 until 2036-12-31.
+
+The table is a YAML file, read again for every check, so an edit applies without a
+restart:
+
+```yaml
+# Retention periods per Paperless document type (id: years). Examples only;
+# confirm every period for your own records.
+document_types:
+  12: 10   # booking records
+  7: 6     # business letters
+```
+
+A file with comments only, or `document_types:` without entries, is an empty table.
+
+A document is kept while today (UTC) is on or before its retention date; from the day
+after, it can be deleted. A document without a date from the field or the table is
+deleted as before. Whenever the date cannot be told for certain, the deletion is refused
+(fail closed):
+
+| Error | Cause |
+|---|---|
+| `retention_active: document <id> is kept until <date> (retention field\|table); nothing was deleted` | The retention date is today or later. |
+| `retention_invalid: …` | The field value is not a date, the retention field is not of data type date, not unique or exists only with its name in another case, the document carries the retention field more than once, the table is missing, unreadable or malformed (not YAML, a key that is not a document type id or given twice, a period that is not 1 to 200 whole years), or the table applies and the document has no usable `created` date. |
+| `retention_unverifiable: …` | The document carries custom fields, but Paperless does not let the caller look up custom fields, so the retention field cannot be identified. Give the account the permission to view custom fields. |
+
+A missing, unreadable or malformed table is also logged at start (the file name and the
+reason), and every deletion is refused until it is fixed.
+
+While a retention period runs, `update_document` refuses (`retention_active`, nothing
+changed) a change of `custom_fields` or `document_type` that would remove the retention
+date or bring it forward: clearing or emptying the retention field, an earlier date, or
+a document type with no or a shorter period. A later date is accepted. `custom_fields`
+naming the same field more than once is refused with `invalid_input` before Paperless
+is asked. When the current or the resulting date cannot be told for certain, the change
+is refused with the `retention_invalid` / `retention_unverifiable` error as above. So
+while the retention table is missing, unreadable or malformed, or for an account that
+may not view custom fields (on a document carrying custom fields), every
+`update_document` call that changes `custom_fields` or `document_type` is refused (fail
+closed). Tags, title, owner and correspondent do not take part in the retention and are
+not checked. A retention date that cannot be read (for example a malformed field value)
+is corrected in Paperless itself, not through this server.
+
+`get_document_metadata` adds `retention: {until, source, active, error}`: the effective
+date (`YYYY-MM-DD` or null), where it comes from (`field` or `table`), whether
+`delete_document` refuses now, and the error code when the date cannot be told (then
+`active` is true). Both read only `id`, `document_type`, `created` and `custom_fields` of
+the document, never its content.
+
+This is a technical safeguard against early deletion through this server, not legal
+advice. Which periods apply to which records is the operator's decision; example periods
+are no warranty. Deletion in the Paperless web interface or through its API directly is
+not covered, and neither is a change of the retention field or the document type made
+there or by a Paperless workflow (for example a "Removal" action triggered by an update
+or a tag added through this server): such a change can clear the retention field outside
+this server, and a later `delete_document` then sees the date as it is. Restrict those
+rights and workflows in Paperless where the retention matters.
+
+### Audit
+
+With `AUDIT_SINK` set, every call of a tool with effect `write` or `delete`
+(`upload_document`, `update_document`, `add_tags`, `remove_tags`, `delete_document`,
+`add_note`, `create_tag`, `create_correspondent`) leaves exactly one audit row, whether
+it succeeds, is refused or fails. Reads and the standard operations leave none. Auditing
+is off by default, so the server runs on its own without any of this.
+
+A row has the format `papaia.audit/1` and is checked against the form `submission` of
+its schema before it is written; `src/audit/audit.v1.schema.json` is a copy of version
+1.4.0 of that schema from the papaia platform kit (MIT license). A row names:
+
+- the operation, its effect, its catalog entry (`paperless.documents`) and the highest
+  data class it can touch (`data_class`, from `operations.json`);
+- `result`: `allowed`; `denied` when the request was refused as given (invalid input,
+  `forbidden`, `not_found`, `paperless_unknown_user`, `unknown_tags`, `retention_*`,
+  another 4xx answer of Paperless as `paperless_status_<status>`); or `error` when it
+  failed (`paperless_unreachable`, `paperless_timeout`, a 408, 429 or 5xx answer, the
+  gate secret, `cancelled` when the caller went away); `error_code` the code;
+- `object_ref`: the id of the document acted on, the id of a created tag or
+  correspondent, or the consumption task of an upload;
+- the caller: `sub` of the token (a SHA-256 pseudonym when the format cannot hold it),
+  `azp` (`unknown` when the token has none), `identity_kind` `person` when the token
+  carries a session (`sid`), otherwise `service` with `service_account` = `azp`; the
+  token's `iat`, `auth_time` and remaining lifetime;
+- `correlation_id`: the caller's `X-Papaia-Correlation-Id` when the format accepts it,
+  otherwise a new UUIDv7; Paperless receives the same id.
+
+A row never carries a title, a note, a search text, document content, the user name or
+the token.
+
+| `AUDIT_SINK` | Rows go to |
+|---|---|
+| `off` | nowhere (default) |
+| `stdout` | standard output, one JSON line per row (`"format":"papaia.audit/1"`), numbered per process; the server logs to standard error, so standard output carries rows only |
+| `file` | the outbox `AUDIT_OUTBOX`, for a log shipper or a later delivery |
+| `papaia` | the outbox `AUDIT_OUTBOX`, delivered to the papaia audit service at `AUDIT_INGEST_URL` with the client certificate in `AUDIT_CLIENT_DIR` |
+
+The outbox is a JSON-lines file (mode 0600, directory 0700). Its rows are numbered by
+`source_seq` without gaps from 1, under a file lock, so concurrent calls and several
+processes sharing the file never take the same number; the counter lives next to it in
+`<outbox>.seq` and keeps the numbering across restarts and after delivered rows are
+removed. Keep both files on a persistent volume and never edit them.
+
+With `file`, nothing removes rows from the outbox; it grows until it is moved away. Do
+not truncate or rotate it while the server runs (`copytruncate` and similar take no
+lock and can lose rows). To rotate, stop the server, move the outbox file (not
+`<outbox>.seq`), and start it again: it creates a new outbox and continues the numbering
+from the counter.
+
+With `papaia`, a background thread sends the rows in order (up to 500 per request,
+`application/x-ndjson`, mutual TLS) and removes only rows the service acknowledged. While
+the service is unreachable or refuses, the rows stay in the outbox and are sent again
+with backoff (1 to 60 seconds); a repeated row is acknowledged by the service again, not
+stored twice. Failures are logged by code only, never with a row.
+
+A configured sink that cannot work (no `AUDIT_OUTBOX`, an outbox that cannot be created
+or is damaged, an ingest URL that is not https, a client directory without a usable
+certificate) stops the server at start. When the outbox becomes unusable while the
+server runs, write and delete calls are refused with `audit_unavailable` before they
+change anything (this check runs before every write or delete call). A row that still
+cannot be written after the call (for example a disk that filled up in between) is
+logged as an error with its reason or exception class only; the answer of the call, or
+its own error, stands, since a caller seeing an audit error would repeat a change that
+was made.
 
 ### Standard operations: your own rights
 
@@ -227,6 +427,9 @@ would allow.
 | `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. |
 | `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
+| `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
+| `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document`, or an `update_document` that would end a retention earlier, refused, see [Retention](#retention). |
+| `audit_unavailable: …` | Auditing is on, but the outbox cannot take the row of this call; nothing was changed, see [Audit](#audit). |
 
 ## Security
 
@@ -272,7 +475,7 @@ PAPERLESS_GATE_SECRET_FILE=/run/papaia/secrets/paperless-gate/secret
 - The file is read again for every request: after a rotation (`gate.sh rotate mcp` in
   the add-on) the next call already uses the new secret, without a restart.
 - A missing, empty or malformed file does not stop the server: it logs a warning at
-  start (the file name, never the value), `/health` stays `ok`, and every tool call
+  start (the file name, never the value), `/healthz` and `/health` stay `ok`, and every tool call
   answers `paperless_gate_secret_unavailable` until the file is there.
 - The secret never appears in a log line, an error or a tool answer.
 - The caller's `X-Papaia-Correlation-Id` (letters, digits and `-`, at most 64) is passed
@@ -284,9 +487,13 @@ works on the bearer token alone as before.
 
 ### Token handling
 
-- `/health` is open; every other path requires a valid Bearer token.
+- `/healthz` and `/health` are open and answer `{"status": "ok"}` (the form `healthz.v1`
+  of the papaia platform kit) without any value of the configuration; every other path
+  requires a valid Bearer token.
 - Token claims (including `preferred_username`) are never written to logs. Request URLs
   to Paperless, which can carry a search text, are logged only with `LOG_LEVEL=DEBUG`.
+- Audit rows name the caller by the token's `sub`, never by the user name, and never
+  contain the token.
 - The server holds no Paperless admin credentials. A missing or invalid OIDC token
   results in a 401 before any Paperless call is made.
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -21,6 +22,8 @@ UNKNOWN_USER = (
 )
 # What the permission checks read of an object: no title, name or content.
 PERMISSION_FIELDS = "id,owner,user_can_change"
+# Custom fields read in one page; an archive has a few dozen at most.
+CUSTOM_FIELDS_MAX = 1000
 
 
 def _raise_if_unknown_user(response: httpx.Response) -> None:
@@ -64,18 +67,46 @@ async def search_documents(
     page: int,
     page_size: int,
     ordering: str | None,
+    correspondent: int | None = None,
+    document_type: int | None = None,
+    tags_all: Sequence[int] | None = None,
+    added_after: datetime | None = None,
+    added_before: datetime | None = None,
 ) -> Any:
+    """One page of the documents the caller may view that match every given filter.
+
+    ``added_after`` and ``added_before`` are exclusive bounds of ``added``;
+    ``tags_all`` lists tags that must all be present.
+    """
     params: dict[str, Any] = {"page": page, "page_size": page_size}
     if query:
         params["search"] = query
     if ordering:
         params["ordering"] = ordering
+    if correspondent is not None:
+        params["correspondent__id"] = correspondent
+    if document_type is not None:
+        params["document_type__id"] = document_type
+    if tags_all:
+        params["tags__id__all"] = ",".join(str(t) for t in tags_all)
+    if added_after is not None:
+        params["added__gt"] = added_after.astimezone(UTC).isoformat()
+    if added_before is not None:
+        params["added__lt"] = added_before.astimezone(UTC).isoformat()
     response = await client.get("/api/documents/", params=params)
     return _handle_response(response)
 
 
 async def get_document(client: httpx.AsyncClient, doc_id: int) -> Any:
     response = await client.get(f"/api/documents/{doc_id}/")
+    return _handle_response(response)
+
+
+async def get_document_fields(
+    client: httpx.AsyncClient, doc_id: int, fields: Sequence[str]
+) -> Any:
+    """Only ``fields`` of one document, so that a check never reads its content."""
+    response = await client.get(f"/api/documents/{doc_id}/", params={"fields": ",".join(fields)})
     return _handle_response(response)
 
 
@@ -127,6 +158,56 @@ async def list_correspondents(client: httpx.AsyncClient) -> Any:
 
 async def list_document_types(client: httpx.AsyncClient) -> Any:
     response = await client.get("/api/document_types/")
+    return _handle_response(response)
+
+
+CUSTOM_FIELDS_PAGE = 250
+
+
+async def list_custom_fields(
+    client: httpx.AsyncClient, *, limit: int = CUSTOM_FIELDS_MAX
+) -> tuple[list[Any], int, bool]:
+    """The custom fields the caller may view, page by page up to ``limit``:
+    ``(rows, total, truncated)``, ``total`` as Paperless counts them.
+
+    Pages are asked for by number; a ``next`` URL of the answer is never followed.
+    """
+    rows: list[Any] = []
+    total: int | None = None
+    page = 1
+    while True:
+        response = await client.get(
+            "/api/custom_fields/",
+            params={"page": page, "page_size": CUSTOM_FIELDS_PAGE, "ordering": "id"},
+        )
+        data = _handle_response(response)
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            break
+        count = data.get("count")
+        if page == 1 and isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            total = count
+        rows.extend(results)
+        if len(rows) >= limit:
+            break
+        if not data.get("next") or not results:
+            break
+        page += 1
+    if total is None:
+        total = len(rows)
+    truncated = len(rows) > limit or total > limit
+    return rows[:limit], total, truncated
+
+
+async def find_custom_fields(client: httpx.AsyncClient, *, name: str) -> Any:
+    """The custom fields named ``name`` (any case), or None when Paperless refuses the
+    caller the list of custom fields altogether."""
+    response = await client.get(
+        "/api/custom_fields/", params={"page_size": CUSTOM_FIELDS_MAX, "name__iexact": name}
+    )
+    _raise_if_unknown_user(response)
+    if response.status_code == 403:
+        return None
     return _handle_response(response)
 
 
@@ -192,6 +273,25 @@ async def update_document(
     if custom_fields is not None:
         body["custom_fields"] = custom_fields
     response = await client.patch(f"/api/documents/{doc_id}/", json=body)
+    return _handle_response(response)
+
+
+async def modify_tags(
+    client: httpx.AsyncClient, doc_id: int, *, add: Sequence[int], remove: Sequence[int]
+) -> Any:
+    """Add and remove tags of one document through Paperless' bulk edit.
+
+    Only the named tags change: Paperless inserts and deletes the single
+    document-tag links in one transaction, so a concurrent change of other
+    tags is kept, and adding a present or removing an absent tag changes
+    nothing. Paperless 3 runs the change as a task and answers its id.
+    """
+    body = {
+        "documents": [doc_id],
+        "method": "modify_tags",
+        "parameters": {"add_tags": list(add), "remove_tags": list(remove)},
+    }
+    response = await client.post("/api/documents/bulk_edit/", json=body)
     return _handle_response(response)
 
 

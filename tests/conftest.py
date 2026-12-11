@@ -20,11 +20,12 @@ PAPERLESS = "http://paperless:8001"
 SECRET = "s3cr3t-Value_0123456789abcdefghijklmnop"
 
 
-def make_settings(gate_secret_file: Path | None = None) -> Settings:
+def make_settings(gate_secret_file: Path | None = None, **overrides: Any) -> Settings:
     return Settings(
         oidc_issuer_url="https://keycloak.example.com/realms/test",
         paperless_url=PAPERLESS,
         paperless_gate_secret_file=str(gate_secret_file) if gate_secret_file else None,
+        **overrides,
     )
 
 
@@ -47,7 +48,9 @@ class McpClient:
         self, method: str, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None
     ) -> dict[str, Any]:
         self._id += 1
-        body: dict[str, Any] = {"jsonrpc": "2.0", "id": self._id, "method": method}
+        # Taken before the request: concurrent calls share the counter.
+        request_id = self._id
+        body: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id, "method": method}
         if params is not None:
             body["params"] = params
         response = await self.http.post("/mcp", json=body, headers=self._headers(headers))
@@ -55,7 +58,7 @@ class McpClient:
         session = response.headers.get("mcp-session-id")
         if session:
             self.session = session
-        return _message(response, self._id)
+        return _message(response, request_id)
 
     async def notify(self, method: str) -> None:
         body = {"jsonrpc": "2.0", "method": method}
@@ -119,11 +122,15 @@ def error_text(result: dict[str, Any]) -> str:
 def mcp_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[..., Any]:
-    """``async with mcp_client(settings, username="anna") as client`` over the real app."""
+    """``async with mcp_client(settings, username="anna") as client`` over the real app;
+    ``claims`` replaces the claims of the stubbed token check."""
 
     @asynccontextmanager
-    async def connect(settings: Settings, username: str = "anna") -> AsyncIterator[McpClient]:
-        claims = OIDCClaims(sub="sub-" + username, preferred_username=username)
+    async def connect(
+        settings: Settings, username: str = "anna", claims: OIDCClaims | None = None
+    ) -> AsyncIterator[McpClient]:
+        if claims is None:
+            claims = OIDCClaims(sub="sub-" + username, preferred_username=username)
         monkeypatch.setattr(OIDCValidator, "validate", AsyncMock(return_value=claims))
         app = create_app(settings)
         transport = httpx.ASGITransport(app=app)

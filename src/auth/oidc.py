@@ -221,7 +221,24 @@ def _extract_claims(payload: dict[str, Any]) -> OIDCClaims:
     sub = payload.get("sub")
     if not isinstance(sub, str) or not sub:
         raise InvalidTokenError("Token missing required 'sub' claim")
+    azp = payload.get("azp")
+    sid = payload.get("sid")
     return OIDCClaims(
         sub=sub,
         preferred_username=payload.get("preferred_username"),
+        azp=azp if isinstance(azp, str) and azp else None,
+        session=isinstance(sid, str) and bool(sid),
+        iat=_numeric_date(payload.get("iat")),
+        auth_time=_numeric_date(payload.get("auth_time")),
+        exp=_numeric_date(payload.get("exp")),
+        checked_at=int(time.time()),
     )
+
+
+def _numeric_date(value: Any) -> int | None:
+    """A NumericDate claim as whole seconds; anything else is unknown."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if value != value or value < 0 or value >= 2**63:  # NaN or out of range
+        return None
+    return int(value)

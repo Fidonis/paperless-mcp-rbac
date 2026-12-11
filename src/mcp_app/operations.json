@@ -32,7 +32,71 @@
       },
       "output_schema": {
         "type": "object"
-      }
+      },
+      "data_class_max": "professional_secret"
+    },
+    {
+      "name": "search_documents",
+      "version": 2,
+      "effect": "read",
+      "retry": "safe",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "ordering": {
+            "type": "string",
+            "pattern": "^-?[a-z_]{1,40}$"
+          },
+          "correspondent": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "document_type": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "tags_all": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "added_after": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 35,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+          },
+          "added_before": {
+            "type": "string",
+            "format": "date-time",
+            "maxLength": 35,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "data_class_max": "professional_secret"
     },
     {
       "name": "get_document",
@@ -54,6 +118,11 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
       }
     },
     {
@@ -76,6 +145,11 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
       }
     },
     {
@@ -98,6 +172,11 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
       }
     },
     {
@@ -120,6 +199,11 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
       }
     },
     {
@@ -133,7 +217,8 @@
       },
       "output_schema": {
         "type": "object"
-      }
+      },
+      "data_class_max": "internal"
     },
     {
       "name": "list_correspondents",
@@ -146,7 +231,8 @@
       },
       "output_schema": {
         "type": "object"
-      }
+      },
+      "data_class_max": "partner_contact"
     },
     {
       "name": "list_document_types",
@@ -159,7 +245,22 @@
       },
       "output_schema": {
         "type": "object"
-      }
+      },
+      "data_class_max": "internal"
+    },
+    {
+      "name": "list_custom_fields",
+      "version": 1,
+      "effect": "read",
+      "retry": "safe",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "data_class_max": "internal"
     },
     {
       "name": "get_notes",
@@ -181,6 +282,11 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
       }
     },
     {
@@ -237,6 +343,10 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document"
       }
     },
     {
@@ -318,6 +428,87 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
+      }
+    },
+    {
+      "name": "add_tags",
+      "version": 1,
+      "effect": "write",
+      "retry": "idempotent",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "tags"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "tags": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
+      }
+    },
+    {
+      "name": "remove_tags",
+      "version": 1,
+      "effect": "write",
+      "retry": "idempotent",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "tags"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "tags": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
       }
     },
     {
@@ -340,6 +531,11 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
       }
     },
     {
@@ -368,6 +564,11 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "professional_secret",
+      "resource": {
+        "type": "document",
+        "id_field": "id"
       }
     },
     {
@@ -395,6 +596,10 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "internal",
+      "resource": {
+        "type": "tag"
       }
     },
     {
@@ -418,6 +623,10 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "partner_contact",
+      "resource": {
+        "type": "correspondent"
       }
     },
     {
@@ -431,7 +640,8 @@
       },
       "output_schema": {
         "type": "object"
-      }
+      },
+      "data_class_max": "internal"
     },
     {
       "name": "check_access",
@@ -466,6 +676,11 @@
       },
       "output_schema": {
         "type": "object"
+      },
+      "data_class_max": "internal",
+      "resource": {
+        "type": "document",
+        "id_field": "resources"
       }
     }
   ]
