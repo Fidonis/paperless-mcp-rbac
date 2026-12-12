@@ -76,7 +76,7 @@ USER 999:999
 # build carries the version of this tree.
 LABEL org.opencontainers.image.title="paperless-mcp-rbac" \
       org.opencontainers.image.description="FastMCP server exposing Paperless-ngx with OIDC-based per-user authentication" \
-      org.opencontainers.image.version="0.2.1" \
+      org.opencontainers.image.version="0.2.2" \
       org.opencontainers.image.source="https://github.com/Fidonis/paperless-mcp-rbac" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.vendor="Fidonis"
