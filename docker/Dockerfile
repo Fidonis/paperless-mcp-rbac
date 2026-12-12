@@ -42,6 +42,10 @@ ENV PYTHONUNBUFFERED=1 \
 #   libssl3t64               3.5.10-1~deb13u1      CVE-2026-107494, CVE-2026-124709 (DSA-6682-1)
 #   openssl                  3.5.10-1~deb13u1      CVE-2026-107494, CVE-2026-124709 (DSA-6682-1)
 #   openssl-provider-legacy  3.5.10-1~deb13u1      CVE-2026-107494, CVE-2026-124709 (DSA-6682-1)
+#   libc6                    2.41-12+deb13u6       CVE-2026-136270 and seven lower glibc CVEs
+#   libc-bin                 2.41-12+deb13u6       CVE-2026-136270 and seven lower glibc CVEs
+#   login.defs               1:4.17.4-2+deb13u1    CVE-2026-135901
+#   passwd                   1:4.17.4-2+deb13u1    CVE-2026-135901
 # Drop a line once the python:3.12-slim base ships the version itself.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade \
@@ -49,6 +53,10 @@ RUN apt-get update \
         libssl3t64=3.5.10-1~deb13u1 \
         openssl=3.5.10-1~deb13u1 \
         openssl-provider-legacy=3.5.10-1~deb13u1 \
+        libc6=2.41-12+deb13u6 \
+        libc-bin=2.41-12+deb13u6 \
+        login.defs=1:4.17.4-2+deb13u1 \
+        passwd=1:4.17.4-2+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 
 # The MCP server needs no root capabilities; run it as an unprivileged user.
