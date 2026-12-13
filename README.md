@@ -385,8 +385,10 @@ with backoff (1 to 60 seconds); a repeated row is acknowledged by the service ag
 stored twice. Failures are logged by code only, never with a row.
 
 A configured sink that cannot work (no `AUDIT_OUTBOX`, an outbox that cannot be created
-or is damaged, an ingest URL that is not https, a client directory without a usable
-certificate) stops the server at start. When the outbox becomes unusable while the
+or is damaged, an ingest URL that is not https) stops the server at start. A client
+directory without a usable certificate does not: the server logs it and starts, and the
+rows wait in the outbox until the certificate is there, since the delivery reads it again
+for every batch (on papaia, the platform hands it over at every start). When the outbox becomes unusable while the
 server runs, write and delete calls are refused with `audit_unavailable` before they
 change anything (this check runs before every write or delete call). A row that still
 cannot be written after the call (for example a disk that filled up in between) is

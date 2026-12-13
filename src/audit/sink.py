@@ -10,7 +10,9 @@
 - ``papaia``: the same outbox, delivered to the papaia audit service at
   ``AUDIT_INGEST_URL`` with the client certificate in ``AUDIT_CLIENT_DIR``.
 
-A configured sink that cannot work stops the server at start.
+A configured sink that cannot work stops the server at start. A client
+certificate that is missing or unusable does not: the rows wait in the outbox
+until it is there.
 """
 from __future__ import annotations
 
@@ -147,6 +149,9 @@ def build_sink(settings: Settings) -> AuditSink | None:
     try:
         check_client_dir(settings.audit_client_dir)
     except ValueError as exc:
-        raise AuditConfigError(f"AUDIT_CLIENT_DIR: {exc}") from None
+        # Not a reason to stop: the rows are kept in the outbox, and the delivery
+        # reads the certificate again for every batch, so they go once the
+        # platform has handed it over (it copies the folder at every start).
+        logger.warning("AUDIT_CLIENT_DIR: %s; audit rows wait in the outbox", exc)
     send = HttpsIngest(settings.audit_ingest_url, settings.audit_client_dir)
     return PapaiaSink(outbox, Delivery(outbox.path, send))

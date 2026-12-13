@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import http.client
 import json
+import logging
 import multiprocessing
 import os
 import random
@@ -497,7 +498,11 @@ def test_papaia_sink_needs_an_https_ingest(
         build_sink(settings)
 
 
-def test_papaia_sink_needs_a_usable_certificate(outbox_path: Path, tmp_path: Path, client_dir: Path) -> None:
+def test_papaia_sink_starts_without_a_usable_certificate(
+    outbox_path: Path, tmp_path: Path, client_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The rows wait in the outbox until the certificate is there; the start goes on."""
+
     def settings(directory: Path) -> Any:
         return make_settings(
             None,
@@ -507,11 +512,16 @@ def test_papaia_sink_needs_a_usable_certificate(outbox_path: Path, tmp_path: Pat
             audit_client_dir=str(directory),
         )
 
-    with pytest.raises(AuditConfigError, match="has no client.crt"):
-        build_sink(settings(tmp_path / "empty"))
+    with caplog.at_level(logging.WARNING, logger="audit.sink"):
+        assert isinstance(build_sink(settings(tmp_path / "empty")), PapaiaSink)
+    assert "has no client.crt" in caplog.text
+    assert "audit rows wait in the outbox" in caplog.text
+    caplog.clear()
     (client_dir / "client.key").write_text("not a key")
-    with pytest.raises(AuditConfigError, match="holds no usable certificate"):
-        build_sink(settings(client_dir))
+    with caplog.at_level(logging.WARNING, logger="audit.sink"):
+        assert isinstance(build_sink(settings(client_dir)), PapaiaSink)
+    assert "holds no usable certificate" in caplog.text
+    assert "not a key" not in caplog.text
 
 
 def test_check_client_dir_accepts_generated_material(client_dir: Path) -> None:
