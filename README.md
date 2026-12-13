@@ -284,7 +284,10 @@ A file with comments only, or `document_types:` without entries, is an empty tab
 
 A document is kept while today (UTC) is on or before its retention date; from the day
 after, it can be deleted. A document without a date from the field or the table is
-deleted as before. Whenever the date cannot be told for certain, the deletion is refused
+deleted as before. The server finds the field by its name on every check and holds no
+account of its own, so it cannot check the field at start: renaming or deleting the
+field in Paperless ends every retention date it holds. After a rename, set
+`PAPERLESS_RETENTION_FIELD` to the new name. Whenever the date cannot be told for certain, the deletion is refused
 (fail closed):
 
 | Error | Cause |
