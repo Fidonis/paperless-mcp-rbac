@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import base64
 import logging
-import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any, Literal
@@ -20,37 +19,113 @@ import httpx
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_request
+from papaia_kit.correlation import correlation_id_from_headers
 
 from auth.models import OIDCClaims
 from config import Settings
 from paperless import api, retention
-from paperless.client import CORRELATION_HEADER, paperless_client
+from paperless.client import paperless_client
 from paperless.gate import GateSecret
 
 from . import access
-from .middleware import STATE_CLAIMS
-from .operations import OPERATIONS, declared_tool
+from .audit import AuditTrail
+from .middleware import STATE_CLAIMS, STATE_CORRELATION_ID, STATE_TOKEN
+from .operations import OPERATIONS, Operation, declared_tool
+from .prefs import PaperlessFactory, PrefsSync
 
 logger = logging.getLogger(__name__)
-
-# The form papaia.audit/1 accepts; anything else is not passed on.
-_CORRELATION_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 def _clamp_page_size(page_size: int) -> int:
     return min(max(page_size, 1), 100)
 
 
+def paperless_factory(settings: Settings, gate_secret: GateSecret | None) -> PaperlessFactory:
+    """Clients acting as a given person, with the gate secret when one is configured."""
+
+    def factory(
+        username: str, correlation_id: str | None
+    ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+        return paperless_client(
+            settings.paperless_url,
+            username,
+            remote_user_header=settings.paperless_remote_user_header,
+            http_timeout=settings.paperless_http_timeout,
+            gate_secret=gate_secret,
+            correlation_id=correlation_id,
+        )
+
+    return factory
+
+
+class CallHooks:
+    """Around every call: the preference sync before, the audit row after."""
+
+    def __init__(self, audit: AuditTrail | None, prefs: PrefsSync | None) -> None:
+        self.audit = audit
+        self.prefs = prefs
+
+    def before(self, operation: Operation) -> None:
+        if self.prefs is None:
+            return
+        try:
+            state = get_http_request().state
+            claims = getattr(state, STATE_CLAIMS, None)
+            if isinstance(claims, OIDCClaims):
+                self.prefs.schedule(
+                    claims, getattr(state, STATE_TOKEN, None), _correlation_id()
+                )
+        except Exception as exc:
+            logger.warning("preference sync skipped (%s)", type(exc).__name__)
+
+    async def after(
+        self,
+        operation: Operation,
+        arguments: Mapping[str, Any],
+        result: str,
+        error_code: str | None,
+        duration_ms: int,
+    ) -> None:
+        if self.audit is None:
+            return
+        try:
+            claims = getattr(get_http_request().state, STATE_CLAIMS, None)
+            if not isinstance(claims, OIDCClaims):
+                logger.error("audit row without a verified identity skipped")
+                return
+            row = self.audit.row(
+                claims,
+                correlation_id=_correlation_id(),
+                operation=operation.name,
+                effect=operation.effect,
+                result=result,
+                error_code=error_code,
+                object_ref=_object_ref(arguments),
+                duration_ms=duration_ms,
+            )
+            await self.audit.record(row)
+        except Exception as exc:
+            logger.error("audit row not written (%s)", type(exc).__name__)
+
+
+def _object_ref(arguments: Mapping[str, Any]) -> dict[str, str] | None:
+    """The document a call names by ``id``; every operation with an ``id`` acts on one."""
+    doc_id = arguments.get("id")
+    if isinstance(doc_id, int) and not isinstance(doc_id, bool) and doc_id >= 0:
+        return {"type": "document", "id": str(doc_id)}
+    return None
+
+
 def register_tools(
     mcp: FastMCP,
     settings: Settings,
     gate_secret: GateSecret | None = None,
+    *,
+    audit: AuditTrail | None = None,
+    prefs: PrefsSync | None = None,
 ) -> None:
     """Attach all Paperless-backed tools to the FastMCP instance."""
 
-    paperless_url = settings.paperless_url
-    remote_user_header = settings.paperless_remote_user_header
-    http_timeout = settings.paperless_http_timeout
     max_download_bytes = settings.paperless_max_download_bytes
     table = (
         retention.RetentionTable(settings.paperless_retention_table)
@@ -58,17 +133,15 @@ def register_tools(
         else None
     )
     policy = retention.RetentionPolicy(settings.paperless_retention_field, table)
+    as_person = paperless_factory(settings, gate_secret)
+    hooks = CallHooks(audit, prefs)
 
     def client() -> AbstractAsyncContextManager[httpx.AsyncClient]:
         """A client acting as the caller, with the gate secret when one is configured."""
         claims = _require_claims()
-        return paperless_client(
-            paperless_url,
+        return as_person(
             claims.preferred_username,  # type: ignore[arg-type]  # checked by _require_claims
-            remote_user_header=remote_user_header,
-            http_timeout=http_timeout,
-            gate_secret=gate_secret,
-            correlation_id=_correlation_id(),
+            _correlation_id(),
         )
 
     # ---------------------------------------------------------------------------
@@ -412,7 +485,7 @@ def register_tools(
     if missing:  # pragma: no cover - a declared operation without a tool is a bug
         raise RuntimeError(f"declared operations without a tool: {sorted(missing)}")
     for fn in tools:
-        mcp.add_tool(declared_tool(fn))
+        mcp.add_tool(declared_tool(fn, hooks=hooks))
 
 
 # ---------------------------------------------------------------------------
@@ -430,12 +503,14 @@ def _require_claims() -> OIDCClaims:
     return claims
 
 
-def _correlation_id() -> str | None:
-    """The caller's X-Papaia-Correlation-Id, passed on to Paperless when well-formed."""
-    value = get_http_request().headers.get(CORRELATION_HEADER)
-    if value and _CORRELATION_ID.fullmatch(value):
+def _correlation_id() -> str:
+    """The request's correlation id, accepted or created by the auth middleware."""
+    request = get_http_request()
+    value = getattr(request.state, STATE_CORRELATION_ID, None)
+    if isinstance(value, str):
         return value
-    return None
+    # Only without the middleware (never in the assembled app).
+    return correlation_id_from_headers(list(request.headers.items()))
 
 
 def _instant(field: str, value: str | None) -> datetime | None:
@@ -450,4 +525,3 @@ def _instant(field: str, value: str | None) -> datetime | None:
     if parsed.tzinfo is None:
         raise ToolError(f"invalid_input: {field}: format")
     return parsed
-

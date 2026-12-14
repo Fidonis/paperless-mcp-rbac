@@ -224,4 +224,31 @@ def _extract_claims(payload: dict[str, Any]) -> OIDCClaims:
     return OIDCClaims(
         sub=sub,
         preferred_username=payload.get("preferred_username"),
+        azp=_text_claim(payload, "azp"),
+        aud=_single_audience(payload.get("aud")),
+        sid=_text_claim(payload, "sid"),
+        iat=_int_claim(payload, "iat"),
+        auth_time=_int_claim(payload, "auth_time"),
+        exp=_int_claim(payload, "exp"),
     )
+
+
+def _text_claim(payload: dict[str, Any], name: str) -> str | None:
+    value = payload.get(name)
+    return value if isinstance(value, str) and value else None
+
+
+def _int_claim(payload: dict[str, Any], name: str) -> int | None:
+    value = payload.get(name)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _single_audience(aud: object) -> str | None:
+    """The token's audience when it names exactly one, else None."""
+    if isinstance(aud, str) and aud:
+        return aud
+    if isinstance(aud, list) and len(aud) == 1 and isinstance(aud[0], str) and aud[0]:
+        return aud[0]
+    return None

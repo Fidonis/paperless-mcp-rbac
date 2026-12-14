@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _SRC_DIR = Path(__file__).resolve().parent
@@ -52,9 +52,50 @@ class Settings(BaseSettings):
     # Logging
     log_level: str = "INFO"
 
+    # Audit rows (papaia.audit/1): one row per tool call. Every row is also
+    # written to standard error as one JSON line, unless AUDIT_STDERR is false.
+    # Delivery to the platform's audit ingest is on when AUDIT_URL is set; it
+    # then needs the client certificate, its key and the CA, and keeps the
+    # rows in a SQLite outbox on a persistent volume until the ingest
+    # acknowledged them. Without AUDIT_URL the server runs with the standard
+    # error copy only.
+    audit_writer: str = "mcp-paperless"
+    audit_stderr: bool = True
+    audit_url: str | None = None
+    audit_cert_file: str | None = None
+    audit_key_file: str | None = None
+    audit_ca_file: str | None = None
+    audit_outbox_file: str = "/var/lib/paperless-mcp/audit/outbox.sqlite3"
+
+    # Language and appearance from the platform's preference store. Off while
+    # PREFS_URL is unset. When set, the first call of a person per session
+    # window exchanges the person's token for the audience papaia-prefs, reads
+    # the person's preferences and, when they changed, writes the person's own
+    # Paperless UI settings. The exchange authenticates this server's client
+    # with a private key (PREFS_CLIENT_KEY_FILE, PREFS_CLIENT_KEY_ID) or a
+    # client secret (PREFS_CLIENT_SECRET_FILE).
+    prefs_url: str | None = None
+    prefs_token_endpoint: str | None = None
+    prefs_client_id: str = "mcp-paperless"
+    prefs_client_key_file: str | None = None
+    prefs_client_key_id: str | None = None
+    prefs_client_secret_file: str | None = None
+    prefs_session_window: int = Field(default=900, ge=1)
+    prefs_http_timeout: float = Field(default=5.0, gt=0, le=30)
+
     @field_validator(
         "paperless_gate_secret_file",
         "paperless_retention_table",
+        "audit_url",
+        "audit_cert_file",
+        "audit_key_file",
+        "audit_ca_file",
+        "prefs_url",
+        "prefs_token_endpoint",
+        "prefs_client_key_file",
+        "prefs_client_key_id",
+        "prefs_client_secret_file",
+        mode="before",
     )
     @classmethod
     def _empty_means_unset(cls, value: str | None) -> str | None:
@@ -68,6 +109,38 @@ class Settings(BaseSettings):
     def _empty_means_default(cls, value: str) -> str:
         # An unset variable rendered empty keeps the safeguard, never switches it off.
         return value.strip() or "Retain until"
+
+    @model_validator(mode="after")
+    def _audit_delivery_complete(self) -> Settings:
+        files = {
+            "AUDIT_CERT_FILE": self.audit_cert_file,
+            "AUDIT_KEY_FILE": self.audit_key_file,
+            "AUDIT_CA_FILE": self.audit_ca_file,
+        }
+        if self.audit_url is None:
+            if any(files.values()):
+                raise ValueError("AUDIT_CERT_FILE, AUDIT_KEY_FILE and AUDIT_CA_FILE need AUDIT_URL")
+            return self
+        missing = sorted(name for name, value in files.items() if value is None)
+        if missing:
+            raise ValueError(f"AUDIT_URL needs {', '.join(missing)}")
+        return self
+
+    @model_validator(mode="after")
+    def _prefs_complete(self) -> Settings:
+        if self.prefs_url is None:
+            return self
+        if self.prefs_token_endpoint is None:
+            raise ValueError("PREFS_URL needs PREFS_TOKEN_ENDPOINT")
+        key = self.prefs_client_key_file is not None
+        secret = self.prefs_client_secret_file is not None
+        if key == secret:
+            raise ValueError(
+                "PREFS_URL needs exactly one of PREFS_CLIENT_KEY_FILE and PREFS_CLIENT_SECRET_FILE"
+            )
+        if key and self.prefs_client_key_id is None:
+            raise ValueError("PREFS_CLIENT_KEY_FILE needs PREFS_CLIENT_KEY_ID")
+        return self
 
 
 @lru_cache(maxsize=1)

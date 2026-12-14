@@ -1,7 +1,12 @@
 """FastMCP server assembly: tools + ASGI auth middleware + Starlette app."""
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 
 from fastmcp import FastMCP
 from starlette.applications import Starlette
@@ -13,8 +18,10 @@ from config import Settings
 from paperless.gate import GateSecret
 from paperless.retention import RetentionTable
 
+from .audit import AuditTrail
 from .middleware import OIDCAuthMiddleware
-from .tools import register_tools
+from .prefs import Exchanger, PrefsSync
+from .tools import paperless_factory, register_tools
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +32,24 @@ async def _health(_request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
-def create_app(settings: Settings) -> Starlette:
-    """Build the ASGI app: MCP routes + auth middleware + /healthz and /health."""
+def catalog_id() -> str:
+    """The catalog entry this server's operations belong to (``paperless.documents``)."""
+    data = json.loads(Path(__file__).with_name("operations.json").read_text(encoding="utf-8"))
+    return str(data["entry"])
+
+
+def create_app(
+    settings: Settings,
+    *,
+    audit: AuditTrail | None = None,
+    prefs_exchanger: Exchanger | None = None,
+) -> Starlette:
+    """Build the ASGI app: MCP routes + auth middleware + /healthz and /health.
+
+    Starting the app starts the audit delivery loop; stopping it stops the loop
+    and the preference syncs still running. ``audit`` and ``prefs_exchanger``
+    replace what the settings would build (tests).
+    """
     validator = OIDCValidator(
         issuer_url=settings.oidc_issuer_url,
         audience=settings.oidc_audience,
@@ -57,9 +80,29 @@ def create_app(settings: Settings) -> Starlette:
             "get_document_metadata shows the retention date."
         ),
     )
-    register_tools(mcp, settings, gate_secret)
+    trail = audit or AuditTrail.from_settings(settings, catalog_id())
+    prefs = PrefsSync.from_settings(
+        settings, paperless_factory(settings, gate_secret), prefs_exchanger
+    )
+    register_tools(mcp, settings, gate_secret, audit=trail, prefs=prefs)
 
     app: Starlette = mcp.http_app(path=settings.mcp_path, transport="streamable-http")
+    mcp_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(application: Any) -> AsyncIterator[Any]:
+        trail.start()
+        try:
+            async with mcp_lifespan(application) as state:
+                yield state
+        finally:
+            if prefs is not None:
+                await prefs.close()
+            trail.stop()
+
+    app.router.lifespan_context = lifespan
+    app.state.audit = trail
+    app.state.prefs = prefs
     # /healthz is what the platform's doctor probes; /health stays for existing checks.
     app.add_route("/healthz", _health, methods=["GET"])
     app.add_route("/health", _health, methods=["GET"])

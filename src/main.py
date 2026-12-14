@@ -7,10 +7,13 @@ Run from inside ``src/`` (which is the uv project root):
 from __future__ import annotations
 
 import logging
+import sys
 
 import uvicorn
+from papaia_kit.audit.outbox import OutboxError
 
 from config import get_settings
+from mcp_app.prefs import PrefsConfigError
 from mcp_app.server import create_app
 
 
@@ -37,7 +40,12 @@ def main() -> None:
         settings.mcp_path,
     )
 
-    app = create_app(settings)
+    try:
+        app = create_app(settings)
+    except (PrefsConfigError, OutboxError, ValueError) as exc:
+        # The messages name settings and causes, never a secret or a key.
+        log.error("cannot start: %s", exc)
+        sys.exit(2)
     uvicorn.run(
         app,
         host=settings.mcp_host,

@@ -47,6 +47,9 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
 | `src/paperless/api.py` | Typed async wrappers for the Paperless REST API |
 | `src/paperless/retention.py` | `RetentionPolicy`: a document's retention date (custom field, retention table); fails closed |
+| `src/mcp_app/audit.py` | `AuditTrail`: one `papaia.audit/1` row per call, standard error copy, kit outbox (`FileAuditWriter`) and delivery loop |
+| `src/mcp_app/prefs.py` | `PrefsSync`: language and appearance from the preference store into the person's Paperless UI settings (opt-in, `PREFS_URL`) |
+| `kit.lock`, `vendor/papaia-kit/` | The vendored papaia-kit wheel with its SHA-256; a path source of `src/pyproject.toml` |
 
 ---
 

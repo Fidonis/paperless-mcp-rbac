@@ -11,19 +11,23 @@ once, as the catalog requires: its version is the one this server serves.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
+import httpx
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import FunctionTool, ToolResult
 from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import best_match
 from mcp.types import ToolAnnotations
+from pydantic import PrivateAttr
 
 from paperless.api import UNKNOWN_USER
 from paperless.client import GateRefusedError
@@ -74,6 +78,80 @@ class Operation:
         )
 
 
+class CallHooks(Protocol):
+    """What happens around every call of a declared operation.
+
+    ``before`` runs first and must not raise; ``after`` runs exactly once per
+    call with its outcome (also for a refused input and a cancelled call) and
+    must not raise either.
+    """
+
+    def before(self, operation: Operation) -> None: ...
+
+    async def after(
+        self,
+        operation: Operation,
+        arguments: Mapping[str, Any],
+        result: str,
+        error_code: str | None,
+        duration_ms: int,
+    ) -> None: ...
+
+
+# Refusals of the request as given: the first word of the ToolError message.
+_DENIED_CODES = frozenset(
+    {
+        "invalid_input",
+        "forbidden",
+        "not_found",
+        "paperless_unknown_user",
+        "unknown_tags",
+        "retention_active",
+        "retention_invalid",
+        "retention_unverifiable",
+    }
+)
+_ERROR_CODES = frozenset({"paperless_gate_secret_unavailable", "paperless_gate_refused"})
+
+
+def outcome_of(exc: BaseException | None) -> tuple[str, str | None]:
+    """``(result, error_code)`` of a call for its audit row.
+
+    ``denied`` means the request was refused as given (invalid input, no
+    right, unknown account, unknown tags, a running or unverifiable retention
+    period, a 4xx answer of Paperless other than 408 and 429);
+    ``error`` means the call failed. The code is a fixed word, never a message.
+    """
+    if exc is None:
+        return "allowed", None
+    if isinstance(exc, ToolError):
+        head = str(exc).split(":", 1)[0].strip()
+        if head in _DENIED_CODES:
+            return "denied", head
+        if head in _ERROR_CODES:
+            return "error", head
+        if head.startswith("file_base64"):
+            return "denied", "invalid_input"
+        if head.startswith("download exceeds limit"):
+            return "denied", "too_large"
+        if head == "authentication required":
+            return "denied", "unauthenticated"
+        return "denied", "refused"
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        code = f"paperless_http_{status}"
+        if 400 <= status < 500 and status not in (408, 429):
+            return "denied", code
+        return "error", code
+    if isinstance(exc, httpx.TimeoutException):
+        return "error", "paperless_timeout"
+    if isinstance(exc, httpx.TransportError):
+        return "error", "paperless_unreachable"
+    if isinstance(exc, asyncio.CancelledError):
+        return "error", "cancelled"
+    return "error", "internal"
+
+
 def load_operations(path: Path = _DECLARATION) -> dict[str, Operation]:
     """Every declared operation by name; a name declared twice is refused."""
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -110,9 +188,33 @@ class DeclaredTool(FunctionTool):
 
     Validation messages name the field and the rule only, never the value, so
     no argument (a search text, a note) ends up in an error or a log line.
+
+    With hooks (:class:`CallHooks`) every call, refused or not, is reported
+    once after it ends; the audit row comes from there.
     """
 
+    _operation: Operation | None = PrivateAttr(default=None)
+    _hooks: CallHooks | None = PrivateAttr(default=None)
+
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
+        operation, hooks = self._operation, self._hooks
+        if operation is None or hooks is None:
+            return await self._checked_run(arguments)
+        hooks.before(operation)
+        started = time.monotonic()
+        failure: BaseException | None = None
+        try:
+            return await self._checked_run(arguments)
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            result, code = outcome_of(failure)
+            duration_ms = int((time.monotonic() - started) * 1000)
+            # A cancelled call still gets its row: the hook runs shielded.
+            await asyncio.shield(hooks.after(operation, arguments, result, code, duration_ms))
+
+    async def _checked_run(self, arguments: dict[str, Any]) -> ToolResult:
         schema = self.parameters
         # A model may send null for an optional field it means to leave out;
         # that is read as left out, never passed on as a value.
@@ -139,7 +241,11 @@ class DeclaredTool(FunctionTool):
             raise ToolError(GATE_REFUSED if exc.kind == "secret" else UNKNOWN_USER) from None
 
 
-def declared_tool(fn: Callable[..., Any], operation: Operation | None = None) -> DeclaredTool:
+def declared_tool(
+    fn: Callable[..., Any],
+    operation: Operation | None = None,
+    hooks: CallHooks | None = None,
+) -> DeclaredTool:
     """Wrap ``fn`` as the declared operation of the same name."""
     op = operation or OPERATIONS[fn.__name__]
     tool = cast(
@@ -152,4 +258,6 @@ def declared_tool(fn: Callable[..., Any], operation: Operation | None = None) ->
         ),
     )
     tool.parameters = copy.deepcopy(op.input_schema)
+    tool._operation = op
+    tool._hooks = hooks
     return tool
