@@ -237,13 +237,16 @@ async def test_check_access_accepts_100_resources(mcp_client) -> None:
 
 
 @respx.mock
-async def test_check_access_unknown_user(mcp_client, secret_file: Path) -> None:
+async def test_check_access_unknown_user_holds_no_right(mcp_client, secret_file: Path) -> None:
     respx.get(f"{PAPERLESS}/api/documents/").mock(
         return_value=httpx.Response(403, json={"error": "paperless_unknown_user"})
     )
     async with mcp_client(make_settings(secret_file)) as mcp:
-        text = error_text(await mcp.call("check_access", {"resources": [41], "right": "read"}))
-    assert text.startswith("paperless_unknown_user:")
+        result = await mcp.call("check_access", {"resources": [41, 12], "right": "read"})
+    assert result["structuredContent"]["results"] == [
+        {"type": "document", "id": 41, "allowed": False},
+        {"type": "document", "id": 12, "allowed": False},
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -320,10 +323,12 @@ async def test_describe_access_refuses_arguments(mcp_client) -> None:
 
 
 @respx.mock
-async def test_describe_access_unknown_user(mcp_client, secret_file: Path) -> None:
+async def test_describe_access_unknown_user_holds_no_rights(mcp_client, secret_file: Path) -> None:
     respx.get(f"{PAPERLESS}/api/ui_settings/").mock(
         return_value=httpx.Response(403, json={"error": "paperless_unknown_user"})
     )
     async with mcp_client(make_settings(secret_file)) as mcp:
-        text = error_text(await mcp.call("describe_access", {}))
-    assert text.startswith("paperless_unknown_user:")
+        result = await mcp.call("describe_access", {})
+    payload = result["structuredContent"]
+    assert payload["scopes"] == []
+    assert payload["as_of"].endswith("Z")

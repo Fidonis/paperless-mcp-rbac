@@ -343,6 +343,9 @@ rights and workflows in Paperless where the retention matters.
 as Paperless decides them. They return ids and rights only, never titles, names or
 content. Paperless lists only what the person may see, so a document that does not exist
 and one the person cannot see look the same: absent, or not allowed.
+A person the gate does not admit (no role of the archive) holds no rights: both tools
+answer that (`scopes` empty, every id not allowed) instead of `paperless_unknown_user`,
+so a caller shows "no access" rather than an error.
 
 | Tool | Answer |
 |---|---|
@@ -370,7 +373,7 @@ would allow.
 |---|---|
 | `invalid_input: <field>: <rule>` | The arguments do not fit the declared input schema. |
 | `forbidden`, `not_found` | Paperless refused the request or does not show the object. |
-| `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. |
+| `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. Not for `describe_access` and `check_access`, which answer with no rights. |
 | `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
 | `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
