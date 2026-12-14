@@ -22,15 +22,13 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
-import anyio
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import FunctionTool, ToolResult
 from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import best_match
 from mcp.types import ToolAnnotations
-from pydantic import PrivateAttr
 
 from paperless.api import UNKNOWN_USER
 from paperless.client import GateRefusedError
@@ -48,10 +46,6 @@ GATE_REFUSED = (
     "paperless_gate_refused: the gate in front of Paperless did not accept this "
     "server's secret; a call during a secret rotation succeeds when repeated"
 )
-
-
-# Effects whose every call leaves an audit row.
-AUDITED_EFFECTS = frozenset({"write", "send", "delete"})
 
 
 @dataclass(frozen=True)
@@ -73,10 +67,6 @@ class Operation:
     output_schema: dict[str, Any]
     data_class_max: str
     resource: Resource | None = None
-
-    @property
-    def audited(self) -> bool:
-        return self.effect in AUDITED_EFFECTS
 
     @property
     def annotations(self) -> ToolAnnotations:
@@ -125,14 +115,7 @@ def load_operations(path: Path = _DECLARATION) -> dict[str, Operation]:
     return operations
 
 
-def declared_entry(path: Path = _DECLARATION) -> str:
-    """The catalog entry the operations belong to."""
-    entry: str = json.loads(path.read_text(encoding="utf-8"))["entry"]
-    return entry
-
-
 OPERATIONS = load_operations()
-CATALOG_ID = declared_entry()
 _VALIDATORS: dict[str, Draft202012Validator] = {}
 
 
@@ -141,54 +124,14 @@ def _where(path: Any) -> str:
     return ".".join(parts) if parts else "arguments"
 
 
-class CallRecorder(Protocol):
-    """Records one audit row per call of an operation with an audited effect."""
-
-    async def ready(self) -> None:
-        """Raise ToolError before the call when its row could not be recorded."""
-
-    async def record(
-        self,
-        operation: Operation,
-        arguments: dict[str, Any],
-        result: ToolResult | None,
-        error: BaseException | None,
-    ) -> None: ...
-
-
 class DeclaredTool(FunctionTool):
     """A tool whose input schema is the declared one, enforced before the call.
 
     Validation messages name the field and the rule only, never the value, so
     no argument (a search text, a note) ends up in an error or a log line.
-
-    With a recorder, every call of an operation whose effect is ``write``,
-    ``send`` or ``delete`` leaves exactly one audit row, whether it succeeds,
-    is refused (also for invalid input), fails or is cancelled.
     """
 
-    _operation: Operation | None = PrivateAttr(default=None)
-    _recorder: CallRecorder | None = PrivateAttr(default=None)
-
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
-        operation, recorder = self._operation, self._recorder
-        if operation is None or recorder is None or not operation.audited:
-            return await self._checked_run(arguments)
-        await recorder.ready()
-        try:
-            result = await self._checked_run(arguments)
-        except BaseException as exc:
-            # Also a cancelled call (the client went away) may have taken effect
-            # in Paperless already; its row is written before the cancellation
-            # goes on.
-            with anyio.CancelScope(shield=True):
-                await recorder.record(operation, arguments, None, exc)
-            raise
-        with anyio.CancelScope(shield=True):
-            await recorder.record(operation, arguments, result, None)
-        return result
-
-    async def _checked_run(self, arguments: dict[str, Any]) -> ToolResult:
         schema = self.parameters
         # A model may send null for an optional field it means to leave out;
         # that is read as left out, never passed on as a value.
@@ -215,13 +158,9 @@ class DeclaredTool(FunctionTool):
             raise ToolError(GATE_REFUSED if exc.kind == "secret" else UNKNOWN_USER) from None
 
 
-def declared_tool(
-    fn: Callable[..., Any],
-    operation: Operation | None = None,
-    recorder: CallRecorder | None = None,
-) -> DeclaredTool:
+def declared_tool(fn: Callable[..., Any], operation: Operation | None = None) -> DeclaredTool:
     """Wrap ``fn`` as the served (highest) version of the declared operation of the same
-    name; ``recorder`` writes the audit rows of its calls."""
+    name."""
     op = operation or OPERATIONS[fn.__name__]
     tool = cast(
         DeclaredTool,
@@ -233,6 +172,4 @@ def declared_tool(
         ),
     )
     tool.parameters = copy.deepcopy(op.input_schema)
-    tool._operation = op
-    tool._recorder = recorder
     return tool

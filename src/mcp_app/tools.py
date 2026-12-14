@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
@@ -20,19 +21,20 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_request
 
-from audit.sink import AuditSink
 from auth.models import OIDCClaims
 from config import Settings
 from paperless import api, retention
-from paperless.client import paperless_client
+from paperless.client import CORRELATION_HEADER, paperless_client
 from paperless.gate import GateSecret
 
 from . import access
-from .audit_trail import AuditTrail, correlation_id
 from .middleware import STATE_CLAIMS
 from .operations import OPERATIONS, declared_tool
 
 logger = logging.getLogger(__name__)
+
+# The form papaia.audit/1 accepts; anything else is not passed on.
+_CORRELATION_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 def _clamp_page_size(page_size: int) -> int:
@@ -43,12 +45,8 @@ def register_tools(
     mcp: FastMCP,
     settings: Settings,
     gate_secret: GateSecret | None = None,
-    audit_sink: AuditSink | None = None,
 ) -> None:
-    """Attach all Paperless-backed tools to the FastMCP instance.
-
-    With ``audit_sink``, every call of a write or delete tool leaves one audit row.
-    """
+    """Attach all Paperless-backed tools to the FastMCP instance."""
 
     paperless_url = settings.paperless_url
     remote_user_header = settings.paperless_remote_user_header
@@ -60,7 +58,6 @@ def register_tools(
         else None
     )
     policy = retention.RetentionPolicy(settings.paperless_retention_field, table)
-    recorder = AuditTrail(audit_sink, settings) if audit_sink is not None else None
 
     def client() -> AbstractAsyncContextManager[httpx.AsyncClient]:
         """A client acting as the caller, with the gate secret when one is configured."""
@@ -71,9 +68,7 @@ def register_tools(
             remote_user_header=remote_user_header,
             http_timeout=http_timeout,
             gate_secret=gate_secret,
-            # With auditing on, a call without a usable id gets a new one, so
-            # Paperless and the audit row carry the same.
-            correlation_id=correlation_id(generate=recorder is not None),
+            correlation_id=_correlation_id(),
         )
 
     # ---------------------------------------------------------------------------
@@ -414,7 +409,7 @@ def register_tools(
     if missing:  # pragma: no cover - a declared operation without a tool is a bug
         raise RuntimeError(f"declared operations without a tool: {sorted(missing)}")
     for fn in tools:
-        mcp.add_tool(declared_tool(fn, recorder=recorder))
+        mcp.add_tool(declared_tool(fn))
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +425,14 @@ def _require_claims() -> OIDCClaims:
         logger.error("Tool invoked without valid OIDC claims in scope state")
         raise ToolError("authentication required")
     return claims
+
+
+def _correlation_id() -> str | None:
+    """The caller's X-Papaia-Correlation-Id, passed on to Paperless when well-formed."""
+    value = get_http_request().headers.get(CORRELATION_HEADER)
+    if value and _CORRELATION_ID.fullmatch(value):
+        return value
+    return None
 
 
 def _instant(field: str, value: str | None) -> datetime | None:

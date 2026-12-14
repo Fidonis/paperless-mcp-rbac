@@ -2,17 +2,12 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Any
 
-import anyio.to_thread
 from fastmcp import FastMCP
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from audit.sink import AuditSink, build_sink
 from auth.oidc import OIDCValidator
 from config import Settings
 from paperless.gate import GateSecret
@@ -62,33 +57,11 @@ def create_app(settings: Settings) -> Starlette:
             "get_document_metadata shows the retention date."
         ),
     )
-    # A configured audit sink that cannot work stops the start (AuditConfigError).
-    audit_sink = build_sink(settings)
-    if audit_sink is not None:
-        logger.info("Audit rows of write and delete calls go to sink %s", settings.audit_sink)
-    register_tools(mcp, settings, gate_secret, audit_sink)
+    register_tools(mcp, settings, gate_secret)
 
     app: Starlette = mcp.http_app(path=settings.mcp_path, transport="streamable-http")
     # /healthz is what the platform's doctor probes; /health stays for existing checks.
     app.add_route("/healthz", _health, methods=["GET"])
     app.add_route("/health", _health, methods=["GET"])
     app.add_middleware(OIDCAuthMiddleware, validator=validator)
-    if audit_sink is not None:
-        _run_with(app, audit_sink)
     return app
-
-
-def _run_with(app: Starlette, sink: AuditSink) -> None:
-    """Start the sink (the delivery of the outbox) with the app and stop it after."""
-    inner = app.router.lifespan_context
-
-    @asynccontextmanager
-    async def lifespan(scope_app: Starlette) -> AsyncIterator[Any]:
-        sink.start()
-        try:
-            async with inner(scope_app) as state:
-                yield state
-        finally:
-            await anyio.to_thread.run_sync(sink.stop)
-
-    app.router.lifespan_context = lifespan

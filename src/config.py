@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,21 +44,6 @@ class Settings(BaseSettings):
     paperless_retention_field: str = Field(default="Retain until", max_length=128)
     paperless_retention_table: str | None = None
 
-    # Audit rows (papaia.audit/1) for every call of a write or delete tool.
-    # off: none (default). stdout: JSON lines on standard output (the logs go
-    # to standard error, so the two never mix). file: the
-    # outbox AUDIT_OUTBOX (JSON lines, counter AUDIT_OUTBOX with suffix .seq
-    # next to it). papaia: that outbox, delivered to AUDIT_INGEST_URL with the
-    # client certificate in AUDIT_CLIENT_DIR. A configured sink that cannot
-    # work stops the server at start.
-    audit_sink: Literal["off", "stdout", "file", "papaia"] = "off"
-    audit_outbox: str | None = None
-    audit_ingest_url: str | None = None
-    audit_client_dir: str = "/run/papaia/audit"
-    # The audit source this server writes as: the `writer` of every row and,
-    # for the sink papaia, the common name of its client certificate.
-    audit_source: str = Field(default="mcp-paperless", pattern=r"^[a-z][a-z0-9-]{0,62}$")
-
     # MCP server
     mcp_host: str = "0.0.0.0"
     mcp_port: int = 8000
@@ -71,8 +55,6 @@ class Settings(BaseSettings):
     @field_validator(
         "paperless_gate_secret_file",
         "paperless_retention_table",
-        "audit_outbox",
-        "audit_ingest_url",
     )
     @classmethod
     def _empty_means_unset(cls, value: str | None) -> str | None:
@@ -80,13 +62,6 @@ class Settings(BaseSettings):
         if value is None or not value.strip():
             return None
         return value
-
-    @field_validator("audit_sink", mode="before")
-    @classmethod
-    def _sink_unset_is_off(cls, value: object) -> object:
-        if value is None or (isinstance(value, str) and not value.strip()):
-            return "off"
-        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("paperless_retention_field")
     @classmethod
