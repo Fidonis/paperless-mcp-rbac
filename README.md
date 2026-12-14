@@ -74,7 +74,7 @@ tests/
   test_auth.py             # unit tests: OIDC claims, header construction, error mapping
   test_gate.py             # gate secret: every request, rotation, missing/empty file
   test_access.py           # describe_access / check_access
-  test_tools.py            # declared schemas and versions, unchanged parameters, error mapping
+  test_tools.py            # declared schemas and versions, kept parameters, error mapping
   test_search.py           # filters of search_documents, list_custom_fields
   test_tags.py             # add_tags / remove_tags
   test_retention.py        # retention check of delete_document, retention in get_document_metadata
@@ -183,9 +183,9 @@ counts as left out. The MCP tool annotations follow the declared effect (`read`,
 
 #### Filters of `search_documents`
 
-`search_documents` is declared in two versions. Version 1 takes `query`, `page`,
-`page_size` and `ordering`; version 2 adds filters, all optional and combinable with each
-other and with `query`. A document is listed only when it matches every given filter, and
+`search_documents` is declared in version 2: next to `query`, `page`, `page_size` and
+`ordering` of version 1 it takes filters, all optional and combinable with each other and
+with `query`. A document is listed only when it matches every given filter, and
 only when Paperless lets the caller see it.
 
 | Parameter | Meaning | Paperless filter |
@@ -195,9 +195,10 @@ only when Paperless lets the caller see it.
 | `tags_all` | 1 to 100 distinct tag ids; the document carries all of them | `tags__id__all` |
 | `added_after` | ISO 8601 date-time with time zone (`2026-12-01T08:30:00Z`); documents added strictly after it | `added__gt` |
 | `added_before` | ISO 8601 date-time with time zone; documents added strictly before it | `added__lt` |
+| `inbox` | `true`: documents carrying an inbox tag; `false`: documents carrying none | `is_in_inbox` |
 
-The server serves version 2. A call that uses only the parameters of version 1 is
-answered exactly as before, so a consumer that pinned version 1 keeps its meaning.
+The catalog holds each operation name once, so version 2 replaces version 1. A call that
+uses only the parameters of version 1 is answered exactly as before.
 Invalid filter values (an id below 1, more than 100 or repeated tags, a date-time without
 time zone or with an impossible date, `added_before` not after `added_after`) are refused
 with `invalid_input: <field>: <rule>` before anything is sent to Paperless.

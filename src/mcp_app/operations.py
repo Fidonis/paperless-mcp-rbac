@@ -6,13 +6,8 @@ schema exposes.v1): name, effect, retry class, input and output schema.
 ``tools/list`` reports exactly these schemas, and a call is checked against the
 input schema before it runs, so what the catalog promises and what the server
 accepts are the same. A change of an input schema is a change of the
-declaration and needs a new operation ``version`` there.
-
-An operation may be declared in more than one version, so that a consumer
-that pinned an earlier description keeps its meaning. The server serves the
-highest version of each name; an earlier version must accept nothing the
-highest one reads differently (every earlier input is a valid input of the
-highest version with the same meaning).
+declaration and needs a new operation ``version`` there. Each name is declared
+once, as the catalog requires: its version is the one this server serves.
 """
 from __future__ import annotations
 
@@ -79,39 +74,25 @@ class Operation:
         )
 
 
-def load_declarations(path: Path = _DECLARATION) -> list[Operation]:
-    """Every declared operation, each version of a name on its own."""
-    data = json.loads(path.read_text(encoding="utf-8"))
-    declared: list[Operation] = []
-    seen: set[tuple[str, int]] = set()
-    for item in data["operations"]:
-        key = (item["name"], item["version"])
-        if key in seen:
-            raise ValueError(f"operation {key[0]} version {key[1]} is declared twice")
-        seen.add(key)
-        resource = item.get("resource")
-        declared.append(
-            Operation(
-                name=item["name"],
-                version=item["version"],
-                effect=item["effect"],
-                retry=item["retry"],
-                input_schema=item["input_schema"],
-                output_schema=item["output_schema"],
-                data_class_max=item["data_class_max"],
-                resource=Resource(resource["type"], resource.get("id_field")) if resource else None,
-            )
-        )
-    return declared
-
-
 def load_operations(path: Path = _DECLARATION) -> dict[str, Operation]:
-    """The served operations: the highest declared version of each name."""
+    """Every declared operation by name; a name declared twice is refused."""
+    data = json.loads(path.read_text(encoding="utf-8"))
     operations: dict[str, Operation] = {}
-    for operation in load_declarations(path):
-        current = operations.get(operation.name)
-        if current is None or operation.version > current.version:
-            operations[operation.name] = operation
+    for item in data["operations"]:
+        name = item["name"]
+        if name in operations:
+            raise ValueError(f"operation {name} is declared twice")
+        resource = item.get("resource")
+        operations[name] = Operation(
+            name=name,
+            version=item["version"],
+            effect=item["effect"],
+            retry=item["retry"],
+            input_schema=item["input_schema"],
+            output_schema=item["output_schema"],
+            data_class_max=item["data_class_max"],
+            resource=Resource(resource["type"], resource.get("id_field")) if resource else None,
+        )
     return operations
 
 
@@ -159,8 +140,7 @@ class DeclaredTool(FunctionTool):
 
 
 def declared_tool(fn: Callable[..., Any], operation: Operation | None = None) -> DeclaredTool:
-    """Wrap ``fn`` as the served (highest) version of the declared operation of the same
-    name."""
+    """Wrap ``fn`` as the declared operation of the same name."""
     op = operation or OPERATIONS[fn.__name__]
     tool = cast(
         DeclaredTool,

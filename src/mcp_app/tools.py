@@ -85,6 +85,7 @@ def register_tools(
         tags_all: list[int] | None = None,
         added_after: str | None = None,
         added_before: str | None = None,
+        inbox: bool | None = None,
     ) -> dict[str, Any]:
         """Search documents in Paperless-ngx.
 
@@ -93,7 +94,8 @@ def register_tools(
         ``correspondent`` and ``document_type`` are ids, ``tags_all`` lists tag
         ids the document carries all of, ``added_after`` and ``added_before``
         are ISO 8601 date-times with a time zone (exclusive bounds of the time
-        the document was added).
+        the document was added), ``inbox`` true keeps the documents carrying an
+        inbox tag and false those carrying none.
         """
         after = _instant("added_after", added_after)
         before = _instant("added_before", added_before)
@@ -111,6 +113,7 @@ def register_tools(
                 tags_all=tags_all,
                 added_after=after,
                 added_before=before,
+                inbox=inbox,
             )
 
     async def get_document(id: int) -> dict[str, Any]:

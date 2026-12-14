@@ -1,5 +1,5 @@
 """The tools as the catalog declares them: names, versions, input schemas, effects,
-and the 15 tools of 0.1 with unchanged parameters; error mapping through the server."""
+and the 15 tools of 0.1 with their parameters kept; error mapping through the server."""
 from __future__ import annotations
 
 import base64
@@ -12,7 +12,7 @@ import pytest
 import respx
 from conftest import PAPERLESS, error_text, make_settings
 
-from mcp_app.operations import OPERATIONS, load_declarations, load_operations
+from mcp_app.operations import OPERATIONS, load_operations
 
 DECLARATION = Path(__file__).resolve().parent.parent / "src" / "mcp_app" / "operations.json"
 
@@ -43,6 +43,16 @@ TOOLS_01: dict[str, dict[str, bool]] = {
 STANDARD = {"describe_access", "check_access"}
 # Tools added after 0.2.
 ADDED = {"list_custom_fields", "add_tags", "remove_tags"}
+# search_documents as 0.1 declared it (version 1); version 2 adds optional filters.
+SEARCH_01 = {
+    "query": {"type": "string", "maxLength": 500},
+    "page": {"type": "integer", "minimum": 1},
+    "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+    "ordering": {"type": "string", "pattern": "^-?[a-z_]{1,40}$"},
+}
+SEARCH_FILTERS = {
+    "correspondent", "document_type", "tags_all", "added_after", "added_before", "inbox",
+}
 
 
 @pytest.fixture
@@ -52,53 +62,36 @@ async def tools(mcp_client) -> dict[str, dict[str, Any]]:
     return {tool["name"]: tool for tool in listed}
 
 
-def _declared(name: str, version: int) -> dict[str, Any]:
-    data = json.loads(DECLARATION.read_text(encoding="utf-8"))
-    for op in data["operations"]:
-        if op["name"] == name and op["version"] == version:
-            found: dict[str, Any] = op
-            return found
-    raise AssertionError(f"{name} version {version} is not declared")
-
-
-def test_declaration_names_every_tool_once_per_version() -> None:
+def test_declaration_names_every_tool_once() -> None:
+    """The catalog takes each operation name once (papaia add-ons check), so a
+    name carries a single version."""
     data = json.loads(DECLARATION.read_text(encoding="utf-8"))
     assert data["entry"] == "paperless.documents"
     assert data["audience"] == "mcp-paperless"
-    keys = [(op["name"], op["version"]) for op in data["operations"]]
-    assert len(keys) == len(set(keys))
-    assert {name for name, _ in keys} == set(TOOLS_01) | STANDARD | ADDED
-    assert sorted(v for name, v in keys if name == "search_documents") == [1, 2]
-    assert all(v == 1 for name, v in keys if name != "search_documents")
+    names = [op["name"] for op in data["operations"]]
+    assert len(names) == len(set(names)) == 20
+    assert set(names) == set(TOOLS_01) | STANDARD | ADDED
+    versions = {op["name"]: op["version"] for op in data["operations"]}
+    assert versions.pop("search_documents") == 2
+    assert set(versions.values()) == {1}
 
 
-def test_the_highest_version_is_served() -> None:
-    assert OPERATIONS["search_documents"].version == 2
-    assert len(OPERATIONS) == len({op.name for op in load_declarations()})
-
-
-def test_a_version_declared_twice_is_refused(tmp_path: Path) -> None:
+def test_a_name_declared_twice_is_refused(tmp_path: Path) -> None:
     data = json.loads(DECLARATION.read_text(encoding="utf-8"))
-    data["operations"].append(data["operations"][0])
+    again = dict(data["operations"][0], version=data["operations"][0]["version"] + 1)
+    data["operations"].append(again)
     path = tmp_path / "operations.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="declared twice"):
         load_operations(path)
 
 
-def test_earlier_versions_read_the_same_in_the_served_one() -> None:
-    """Every input an earlier version accepts is accepted by the served version and
-    means the same: same fields, same rules, nothing newly required."""
-    for declared in load_declarations():
-        served = OPERATIONS[declared.name]
-        if declared.version == served.version:
-            continue
-        old, new = declared.input_schema, served.input_schema
-        assert set(new.get("required", [])) <= set(old.get("required", [])), declared.name
-        for field, rule in old.get("properties", {}).items():
-            assert new["properties"][field] == rule, (declared.name, field)
-        assert new["additionalProperties"] is False and old["additionalProperties"] is False
-        assert (declared.effect, declared.retry) == (served.effect, served.retry)
+def test_search_version_2_reads_every_version_1_input_the_same() -> None:
+    schema = OPERATIONS["search_documents"].input_schema
+    properties = schema["properties"]
+    assert {field: properties[field] for field in SEARCH_01} == SEARCH_01
+    assert set(properties) == set(SEARCH_01) | SEARCH_FILTERS
+    assert "required" not in schema and schema["additionalProperties"] is False
 
 
 async def test_tools_list_reports_exactly_the_declared_operations(tools: dict[str, Any]) -> None:
@@ -124,11 +117,10 @@ async def test_annotations_follow_effect_and_retry(tools: dict[str, Any]) -> Non
 
 async def test_tools_of_01_keep_their_parameters(tools: dict[str, Any]) -> None:
     for name, parameters in TOOLS_01.items():
-        # search_documents keeps them in its version 1; version 2 adds filters.
-        schema = _declared(name, 1)["input_schema"]
-        if OPERATIONS[name].version == 1:
-            assert tools[name]["inputSchema"] == schema, name
-        assert set(schema.get("properties", {})) == set(parameters), name
+        schema = tools[name]["inputSchema"]
+        # search_documents version 2 adds optional filters only.
+        added = SEARCH_FILTERS if name == "search_documents" else set()
+        assert set(schema.get("properties", {})) == set(parameters) | added, name
         required = {p for p, needed in parameters.items() if needed}
         assert set(schema.get("required", [])) == required, name
         assert schema["additionalProperties"] is False, name

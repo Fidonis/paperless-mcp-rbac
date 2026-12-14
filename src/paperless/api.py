@@ -72,11 +72,13 @@ async def search_documents(
     tags_all: Sequence[int] | None = None,
     added_after: datetime | None = None,
     added_before: datetime | None = None,
+    inbox: bool | None = None,
 ) -> Any:
     """One page of the documents the caller may view that match every given filter.
 
     ``added_after`` and ``added_before`` are exclusive bounds of ``added``;
-    ``tags_all`` lists tags that must all be present.
+    ``tags_all`` lists tags that must all be present; ``inbox`` true keeps the
+    documents carrying an inbox tag, false those carrying none.
     """
     params: dict[str, Any] = {"page": page, "page_size": page_size}
     if query:
@@ -93,6 +95,9 @@ async def search_documents(
         params["added__gt"] = added_after.astimezone(UTC).isoformat()
     if added_before is not None:
         params["added__lt"] = added_before.astimezone(UTC).isoformat()
+    if inbox is not None:
+        # Paperless compares the value with the strings "true" and "false".
+        params["is_in_inbox"] = "true" if inbox else "false"
     response = await client.get("/api/documents/", params=params)
     return _handle_response(response)
 

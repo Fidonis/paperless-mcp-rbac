@@ -1,5 +1,5 @@
-"""search_documents version 2 (filters by correspondent, document type, tags and the
-time a document was added) and list_custom_fields."""
+"""search_documents version 2 (filters by correspondent, document type, tags, the
+time a document was added and the inbox) and list_custom_fields."""
 from __future__ import annotations
 
 from typing import Any
@@ -17,7 +17,7 @@ def _search_route() -> respx.Route:
 
 
 @respx.mock
-async def test_version_1_call_sends_no_filter(mcp_client) -> None:
+async def test_call_without_filters_sends_none(mcp_client) -> None:
     route = _search_route()
     async with mcp_client(make_settings(None)) as mcp:
         result = await mcp.call(
@@ -37,6 +37,9 @@ async def test_version_1_call_sends_no_filter(mcp_client) -> None:
         ({"tags_all": [3, 1, 12]}, {"tags__id__all": "3,1,12"}),
         ({"added_after": "2026-12-01T08:30:00Z"}, {"added__gt": "2026-12-01T08:30:00+00:00"}),
         ({"added_before": "2026-12-01T08:30:00.250+01:00"}, {"added__lt": "2026-12-01T07:30:00.250000+00:00"}),
+        ({"inbox": True}, {"is_in_inbox": "true"}),
+        ({"inbox": False}, {"is_in_inbox": "false"}),
+        ({"inbox": None}, {}),
     ],
 )
 @respx.mock
@@ -61,6 +64,7 @@ async def test_filters_combine_with_the_query(mcp_client) -> None:
         "tags_all": [3, 5],
         "added_after": "2026-12-01T00:00:00Z",
         "added_before": "2026-12-02T00:00:00Z",
+        "inbox": True,
     }
     async with mcp_client(make_settings(None)) as mcp:
         await mcp.call("search_documents", arguments)
@@ -73,6 +77,7 @@ async def test_filters_combine_with_the_query(mcp_client) -> None:
         "tags__id__all": "3,5",
         "added__gt": "2026-12-01T00:00:00+00:00",
         "added__lt": "2026-12-02T00:00:00+00:00",
+        "is_in_inbox": "true",
     }
 
 
@@ -96,6 +101,8 @@ async def test_added_after_is_an_exclusive_bound_on_the_exact_instant(mcp_client
         ({"tags_all": [1, 1]}, "invalid_input: tags_all: uniqueItems"),
         ({"tags_all": [0]}, "invalid_input: tags_all.0: minimum"),
         ({"tags_all": list(range(1, 102))}, "invalid_input: tags_all: maxItems"),
+        ({"inbox": "true"}, "invalid_input: inbox: type"),
+        ({"inbox": 1}, "invalid_input: inbox: type"),
         ({"added_after": "2026-12-01"}, "invalid_input: added_after: pattern"),
         ({"added_after": "2026-12-01T08:30:00"}, "invalid_input: added_after: pattern"),
         ({"added_after": "yesterday"}, "invalid_input: added_after: pattern"),

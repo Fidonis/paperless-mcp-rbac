@@ -41,7 +41,7 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/mcp_app/server.py` | `create_app()`: assembles middleware + FastMCP app |
 | `src/mcp_app/tools.py` | `register_tools()`: the 20 tools, each registered as its declared operation |
 | `src/mcp_app/operations.json` | The declared operations (name, version, effect, retry, input/output schema) of catalog entry `paperless.documents` |
-| `src/mcp_app/operations.py` | `DeclaredTool`: reports the declared input schema of the highest version and checks every call against it |
+| `src/mcp_app/operations.py` | `DeclaredTool`: reports the declared input schema and checks every call against it |
 | `src/mcp_app/access.py` | `describe_access` / `check_access`: the caller's own rights (ids and rights only) |
 | `src/paperless/client.py` | `paperless_client()`: ephemeral `httpx.AsyncClient` factory (remote-user and gate header) |
 | `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
@@ -186,12 +186,12 @@ PRs are **squash-merged**. The PR title becomes the sole commit on `main`.
 1. The tool must first be declared: the catalog entry `paperless.documents` of the papaia
    add-ons lists every tool with its effect, retry class and input schema. Add the same
    declaration to `src/mcp_app/operations.json`; `tools/list` reports that schema and
-   every call is checked against it. A changed input schema is a new `version` of the
-   operation next to the old one; the server serves the highest version, which must read
-   every input of an earlier version the same way. Every operation names its
-   `data_class_max`; a `write`, `send`, `delete` or `check` operation also names its
-   `resource` (`type`, and `id_field` unless it creates the object). Refusals use a
-   `ToolError` whose message starts with a code (`<code>: …`).
+   every call is checked against it. The catalog takes each name once: a changed input
+   schema raises the operation's `version` in place, and the new version must read every
+   input of the earlier one the same way. Every operation names its `data_class_max`; a
+   `write`, `send`, `delete` or `check` operation also names its `resource` (`type`, and
+   `id_field` unless it creates the object). Refusals use a `ToolError` whose message
+   starts with a code (`<code>: …`).
 2. Add a typed async wrapper in `src/paperless/api.py` (follow the existing pattern).
 3. Add the tool function to `register_tools()` in `src/mcp_app/tools.py` and to its
    `tools` list; it is registered with `declared_tool()` under its declared name. Its
