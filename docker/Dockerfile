@@ -20,12 +20,15 @@ ENV UV_LINK_MODE=copy \
 WORKDIR /build
 
 # Copy only the dependency manifests first so this layer stays cached when
-# application code changes but dependencies do not.
-COPY src/pyproject.toml src/uv.lock ./
+# application code changes but dependencies do not. The vendored papaia-kit
+# wheel is a path source of src/pyproject.toml (../vendor); uv checks it
+# against the SHA-256 in src/uv.lock.
+COPY vendor/ vendor/
+COPY src/pyproject.toml src/uv.lock src/
 
 # --frozen fails the build if uv.lock is out of sync with pyproject.toml,
 # guaranteeing the image is built against pinned, reproducible versions.
-RUN uv sync --frozen --no-dev
+RUN cd src && uv sync --frozen --no-dev
 
 # ---- runtime: minimal image with just the venv and the application code ----
 FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
@@ -63,7 +66,12 @@ RUN apt-get update \
 # uid and gid stay 999, the ids the system account had before, and USER names
 # them as numbers so a runtime can tell that the user is not root.
 RUN groupadd --system --gid 999 app \
-    && useradd --system --uid 999 --gid app --home-dir /app --shell /usr/sbin/nologin app
+    && useradd --system --uid 999 --gid app --home-dir /app --shell /usr/sbin/nologin app \
+    && install -d -o 999 -g 999 -m 0700 /var/lib/paperless-mcp /var/lib/paperless-mcp/audit
+
+# The audit outbox (AUDIT_OUTBOX_FILE) lives under /var/lib/paperless-mcp;
+# mount a persistent volume there so rows not yet delivered survive a restart.
+# A new named volume takes over the owner 999 and mode 0700 of the directory.
 
 WORKDIR /app
 
