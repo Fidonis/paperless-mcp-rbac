@@ -68,6 +68,7 @@ src/                       # uv project: the FastMCP server
     operations.json        # declared operations: names, effects, input schemas
     operations.py          # declared tools: schema check before every call
     access.py              # describe_access / check_access: the caller's own rights
+    personal.py            # the personal area of Mein Bereich (own TLS port)
     tools.py               # MCP tools (read + write + standard operations)
 
 vendor/papaia-kit/         # the papaia-kit release wheel (see kit.lock), a path source of uv
@@ -89,6 +90,7 @@ tests/
   test_retention.py        # retention check of delete_document, retention in get_document_metadata
   test_audit.py            # one row per call, outcomes, outbox, delivery, start-up
   test_prefs.py            # preference sync: mapping, window, etag, merge, failures
+  test_personal.py         # personal area: who may call, counts, export, step-up, TLS
   test_kit_lock.py         # kit.lock, vendor/ and src/uv.lock name the same wheel
 ```
 
@@ -140,6 +142,8 @@ Important variables:
 | `MCP_HOST` | `0.0.0.0` | Listen address |
 | `MCP_PORT` | `8000` | Listen port |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
+| `ME_TLS_DIR` | — (unset) | Folder with `tls.crt`, `tls.key` and `generation` of the personal area, see [Personal area](#personal-area); unset: no personal area |
+| `ME_PORT` | `8443` | TLS port of the personal area; must differ from `MCP_PORT` |
 | `LOG_LEVEL` | `INFO` | Logging level |
 | `AUDIT_STDERR` | `true` | Write every audit row to standard error as one JSON line |
 | `AUDIT_URL` | — (unset) | Audit ingest, e.g. `https://papaia-audit:8443/v1/ingest`; unset: standard error only |
@@ -383,7 +387,9 @@ would allow.
 
 Every tool call writes exactly one [`papaia.audit/1`](https://github.com/Fidonis/papaia-kit)
 row with `role: server`, `event: operation`, `catalog_id: paperless.documents`, the
-operation and its declared effect (`read`, `write`, `delete`, `check`):
+operation and its declared effect (`read`, `write`, `delete`, `check`). Each request of
+the [personal area](#personal-area) with a valid token writes one row as well, with its
+`data_class`.
 
 - `allowed` when Paperless answered; `denied` when the request was refused as given
   (`invalid_input`, `forbidden`, `not_found`, `paperless_unknown_user`, `unknown_tags`,
@@ -413,6 +419,65 @@ set, an unusable certificate, key, CA or outbox stops the start. The outbox dire
 created with mode 0700 (its parent must exist; the image provides
 `/var/lib/paperless-mcp`), the file with 0600. Never delete rows from the outbox by hand:
 the ingest refuses the gap.
+
+## Personal area
+
+Mein Bereich (papaia's `me-web`) shows what the archive keeps about the signed-in
+person. While `ME_TLS_DIR` is set, the server answers it on a second port (`ME_PORT`,
+default 8443) over TLS, as the personal-area contract version 1 describes:
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/me/settings` | the settings groups: none |
+| `GET /api/v1/me/data/summary` | per category the number of the person's objects, no content |
+| `GET /api/v1/me/data/export` | the objects as one JSON object (`paperless.me-export/1`), built on every call and never stored; needs a sign-in at most 300 s old |
+
+The categories are the documents, tags, correspondents, document types and storage
+paths the person owns in Paperless, and the notes the person wrote on documents the
+person can see. Data classes follow the add-on's declaration: documents and notes
+`professional_secret`, correspondents `partner_contact`, tags, document types and
+storage paths `internal`.
+
+- **Summary.** Counts only, answered within 1.8 s (Mein Bereich waits 2 s). Documents
+  are counted by Paperless (`owner__id`). Tags, correspondents, document types and
+  storage paths have no owner filter in Paperless: their visible list is read page by
+  page (`fields=id,owner`) and counted here, up to 5000 visible objects per kind.
+  Paperless has no list of notes: documents are read with their notes, the most notes
+  first, until the first document without notes, at most 2000 documents. A category
+  that is not counted in time, exceeds these limits or that Paperless refuses the
+  person is left out and logged.
+- **Export.** Metadata only, never a file or its text (`content` is never asked for),
+  never the permissions of an object: per document `id`, `title`, `created`, `added`,
+  `modified`, `correspondent`, `document_type`, `storage_path`, `tags`,
+  `archive_serial_number`, `original_file_name`, `mime_type`, `page_count`,
+  `custom_fields`; per note `id`, `document`, `note`, `created`; per tag, correspondent,
+  document type and storage path its name and matching settings. At most 1000 objects
+  per category and 200 notes, 8 MiB and 8 s in all; a category cut short says
+  `truncated: true`, one Paperless refuses says `access: false`.
+- **No erasure route.** Archived documents are business records kept under the
+  operator's retention rule.
+
+Every request passes the same checks as a tool call (token signature, expiry, issuer,
+audience `mcp-paperless`, `preferred_username`); then only a person (a token with a
+session id; service accounts are refused) and only the client `papaia-me` are
+admitted. Paperless is read as that person through the gate, as the tools do: the gate
+admits only holders of a role of the archive (otherwise `403 forbidden`), and
+Paperless' own rights decide every object. The person's account id comes from
+`/api/ui_settings/`, which needs the permission "UI settings: view" (the Paperless web
+interface needs it too); without it the summary and the export answer
+`502 unreachable` (audit code `paperless_account_unknown`), never an empty list.
+
+Every request with a valid token writes one audit row (operations `me_settings`,
+`me_data_summary`, `me_data_export`, effect `read`, `data_class` `internal`, for the
+export `professional_secret`). Answers carry `Cache-Control: no-store`; refusals are
+`application/problem+json` with `status` and `code`: `401 unauthorized`,
+`403 forbidden`, `403 step_up_required` with `max_age`, `404 unknown_operation`,
+`405 not_allowed_now`, `502 unreachable`.
+
+`ME_TLS_DIR` is the folder the papaia platform PKI fills for the service (`tls.crt`,
+`tls.key`, `generation`), mounted read-only. The server waits for the certificate at
+start, and a changed `generation` serves the renewed certificate to new connections
+without a restart.
 
 ## Language and appearance (optional)
 

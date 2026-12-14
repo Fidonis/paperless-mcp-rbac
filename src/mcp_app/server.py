@@ -20,6 +20,7 @@ from paperless.retention import RetentionTable
 
 from .audit import AuditTrail
 from .middleware import OIDCAuthMiddleware
+from .personal import PersonalArea
 from .prefs import Exchanger, PrefsSync
 from .tools import paperless_factory, register_tools
 
@@ -49,6 +50,9 @@ def create_app(
     Starting the app starts the audit delivery loop; stopping it stops the loop
     and the preference syncs still running. ``audit`` and ``prefs_exchanger``
     replace what the settings would build (tests).
+
+    ``app.state.personal_area`` holds the personal area's app, which ``main``
+    serves on its own TLS port while ``ME_TLS_DIR`` is set.
     """
     validator = OIDCValidator(
         issuer_url=settings.oidc_issuer_url,
@@ -107,4 +111,7 @@ def create_app(
     app.add_route("/healthz", _health, methods=["GET"])
     app.add_route("/health", _health, methods=["GET"])
     app.add_middleware(OIDCAuthMiddleware, validator=validator)
+    # The personal area: its own app on its own TLS port (main.py), with the same
+    # token check, gate secret and audit trail as the tools.
+    app.state.personal_area = PersonalArea(settings, audit=trail, gate_secret=gate_secret)
     return app

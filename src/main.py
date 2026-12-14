@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 
 import uvicorn
 from papaia_kit.audit.outbox import OutboxError
 
 from config import get_settings
+from mcp_app import personal
 from mcp_app.prefs import PrefsConfigError
 from mcp_app.server import create_app
 
@@ -46,6 +48,15 @@ def main() -> None:
         # The messages name settings and causes, never a secret or a key.
         log.error("cannot start: %s", exc)
         sys.exit(2)
+    if settings.me_tls_dir is not None:
+        # The personal area for Mein Bereich, TLS on its own port. A thread, so
+        # that signals stay with the MCP server; the process ends with it.
+        threading.Thread(
+            target=personal.serve,
+            args=(app.state.personal_area, settings),
+            name="personal-area",
+            daemon=True,
+        ).start()
     uvicorn.run(
         app,
         host=settings.mcp_host,

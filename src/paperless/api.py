@@ -359,6 +359,16 @@ async def get_ui_settings(client: httpx.AsyncClient) -> Any:
     return _handle_response(response)
 
 
+async def list_page(client: httpx.AsyncClient, path: str, params: dict[str, Any]) -> Any:
+    """One page of the list at ``path`` as the caller sees it, or None when Paperless
+    refuses the list altogether (no view permission for the kind)."""
+    response = await client.get(path, params=params)
+    _raise_if_unknown_user(response)
+    if response.status_code == 403:
+        return None
+    return _handle_response(response)
+
+
 async def list_permission_rows(
     client: httpx.AsyncClient,
     path: str,

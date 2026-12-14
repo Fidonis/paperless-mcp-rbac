@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     mcp_port: int = 8000
     mcp_path: str = "/mcp"
 
+    # Personal area of Mein Bereich (personal-area contract version 1): a TLS
+    # listener on its own port with the server certificate of the platform PKI.
+    # The folder holds tls.crt, tls.key and generation; unset: no listener.
+    me_tls_dir: str | None = None
+    me_port: int = Field(default=8443, ge=1024, le=65535)
+
     # Logging
     log_level: str = "INFO"
 
@@ -95,6 +101,7 @@ class Settings(BaseSettings):
         "prefs_client_key_file",
         "prefs_client_key_id",
         "prefs_client_secret_file",
+        "me_tls_dir",
         mode="before",
     )
     @classmethod
@@ -124,6 +131,12 @@ class Settings(BaseSettings):
         missing = sorted(name for name, value in files.items() if value is None)
         if missing:
             raise ValueError(f"AUDIT_URL needs {', '.join(missing)}")
+        return self
+
+    @model_validator(mode="after")
+    def _ports_differ(self) -> Settings:
+        if self.me_tls_dir is not None and self.me_port == self.mcp_port:
+            raise ValueError("ME_PORT must differ from MCP_PORT")
         return self
 
     @model_validator(mode="after")

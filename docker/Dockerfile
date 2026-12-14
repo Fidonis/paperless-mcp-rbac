@@ -89,8 +89,9 @@ LABEL org.opencontainers.image.title="paperless-mcp-rbac" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.vendor="Fidonis"
 
-# streamable-http transport default port (see MCP_PORT in docker/.env.example).
-EXPOSE 8000
+# 8000: streamable-http transport default port (see MCP_PORT in docker/.env.example);
+# 8443: the personal area for Mein Bereich (TLS, only while ME_TLS_DIR is set).
+EXPOSE 8000 8443
 
 # /health is auth-exempt. sh -c lets the healthcheck read MCP_PORT at runtime
 # so the check stays correct when the port is changed via docker/.env.

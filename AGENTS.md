@@ -43,6 +43,7 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/mcp_app/operations.json` | The declared operations (name, version, effect, retry, input/output schema) of catalog entry `paperless.documents` |
 | `src/mcp_app/operations.py` | `DeclaredTool`: reports the declared input schema and checks every call against it |
 | `src/mcp_app/access.py` | `describe_access` / `check_access`: the caller's own rights (ids and rights only) |
+| `src/mcp_app/personal.py` | `PersonalArea`: the personal area of Mein Bereich (settings, summary, export) on its own TLS port (`ME_TLS_DIR`, `ME_PORT`) |
 | `src/paperless/client.py` | `paperless_client()`: ephemeral `httpx.AsyncClient` factory (remote-user and gate header) |
 | `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
 | `src/paperless/api.py` | Typed async wrappers for the Paperless REST API |

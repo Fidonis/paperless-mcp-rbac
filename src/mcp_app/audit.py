@@ -161,6 +161,7 @@ class AuditTrail:
         error_code: str | None = None,
         object_ref: Mapping[str, str] | None = None,
         duration_ms: int | None = None,
+        data_class: str | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
         moment = time.time() if now is None else now
@@ -180,6 +181,8 @@ class AuditTrail:
             row["error_code"] = error_code
         if object_ref is not None:
             row["object_ref"] = dict(object_ref)
+        if data_class is not None:
+            row["data_class"] = data_class
         if duration_ms is not None:
             row["detail"] = {"duration_ms": max(0, duration_ms)}
         return row
