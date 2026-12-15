@@ -149,7 +149,8 @@ Important variables:
 | `AUDIT_URL` | — (unset) | Audit ingest, e.g. `https://papaia-audit:8443/v1/ingest`; unset: standard error only |
 | `AUDIT_CERT_FILE`, `AUDIT_KEY_FILE`, `AUDIT_CA_FILE` | — | Client certificate, its key and the CA of the ingest; required with `AUDIT_URL` |
 | `AUDIT_OUTBOX_FILE` | `/var/lib/paperless-mcp/audit/outbox.sqlite3` | Outbox of rows not yet acknowledged; on a persistent volume |
-| `AUDIT_WRITER` | `mcp-paperless` | `writer` of the rows |
+| `AUDIT_WRITER` | `mcp-paperless` | `writer` of the rows: the source name of the client certificate, alone or followed by `/<component>` |
+| `PAPAIA_HALT_DIR` | — (unset) | Read-only mount of the core's `state/` folder; tells the outbox that the platform is being updated |
 | `PREFS_URL` | — (unset) | Preference store, e.g. `http://prefs:8080`; unset: no preference sync |
 | `PREFS_TOKEN_ENDPOINT` | — | Token endpoint of the realm, for the token exchange; required with `PREFS_URL` |
 | `PREFS_CLIENT_ID` | `mcp-paperless` | Client that exchanges the person's token |
@@ -412,7 +413,13 @@ Each row is validated against the kit's schema and then written
   (`AUDIT_OUTBOX_FILE`) on a persistent volume. One delivery loop sends the rows in
   order to the ingest over mutual TLS with the source's client certificate and deletes
   a row only after the ingest acknowledged it; while the ingest is unreachable the
-  outbox grows and the server keeps working.
+  outbox grows and the server keeps working. A row the ingest refuses for good is set
+  aside in the outbox file and a marker row without its content takes its place, so it
+  does not hold back the later ones; at most three in an hour, then the outbox waits for
+  the operator (`papaia-kit audit status|quarantine <file>`). While the platform is being
+  updated nothing is set aside, if the server sees the update: mount the core's `state/`
+  folder read-only and name it in `PAPAIA_HALT_DIR`; without it the kit logs
+  `no_update_signal` once.
 
 An audit failure is logged and never replaces the answer of the call. With `AUDIT_URL`
 set, an unusable certificate, key, CA or outbox stops the start. The outbox directory is
@@ -506,7 +513,7 @@ per person at a time, skips service accounts (no `sid`), and logs fixed reasons 
 Paperless applies the language at the next page load.
 
 The exchange needs a client that the realm and the kit's naming register allow to
-exchange tokens. papaia-kit 0.3.1 registers `mcp-paperless` as a bearer-only client
+exchange tokens. papaia-kit 0.4.0 registers `mcp-paperless` as a bearer-only client
 without token exchange, so with `PREFS_URL` set and `PREFS_CLIENT_ID=mcp-paperless` the
 server refuses to start with the kit's reason. Leave `PREFS_URL` unset until the
 platform allows the exchange.

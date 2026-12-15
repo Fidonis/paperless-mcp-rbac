@@ -1,6 +1,6 @@
 [project]
 name = "paperless-mcp-rbac"
-version = "0.2.2"
+version = "0.3.0"
 description = "FastMCP server exposing Paperless-ngx with OIDC-based per-user authentication"
 readme = "../README.md"
 requires-python = ">=3.12"
@@ -13,7 +13,7 @@ dependencies = [
     "jsonschema>=4.26.0",
     # Shared contract package: audit format, outbox writer and ingest
     # transport, token exchange, correlation id.
-    "papaia-kit==0.3.1",
+    "papaia-kit==0.4.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.5.0",
     "pyyaml>=6.0.2",
@@ -36,7 +36,7 @@ package = false
 [tool.uv.sources]
 # The kit is vendored with its SHA-256 in ../kit.lock; it is never resolved
 # from a package index.
-papaia-kit = { path = "../vendor/papaia-kit/0.3.1/papaia_kit-0.3.1-py3-none-any.whl" }
+papaia-kit = { path = "../vendor/papaia-kit/0.4.0/papaia_kit-0.4.0-py3-none-any.whl" }
 
 [tool.ruff]
 line-length = 100

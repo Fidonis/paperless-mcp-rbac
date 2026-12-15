@@ -6,12 +6,12 @@
 # reproducible release build (`make release`) of the tag at the commit below,
 # copied unchanged. tests/test_kit_lock.py checks that this file, the folder
 # and src/uv.lock agree. Check by hand with:
-#   shasum -a 256 vendor/papaia-kit/0.3.1/papaia_kit-0.3.1-py3-none-any.whl
-# and rebuild in a kit checkout with: make release-verify TAG=v0.3.1
+#   shasum -a 256 vendor/papaia-kit/0.4.0/papaia_kit-0.4.0-py3-none-any.whl
+# and rebuild in a kit checkout with: make release-verify TAG=v0.4.0
 
-version = "0.3.1"
-commit = "b2fbce57f766bf0b65737d66efe33b65fc0d5741"
+version = "0.4.0"
+commit = "0327a36243ff414018b6253446c5c4c343dc2729"
 
 [[files]]
-path = "vendor/papaia-kit/0.3.1/papaia_kit-0.3.1-py3-none-any.whl"
-sha256 = "cc0828b8eb051c145101d11d0213b649677dd354e636e848313366ef5ef86c6c"
+path = "vendor/papaia-kit/0.4.0/papaia_kit-0.4.0-py3-none-any.whl"
+sha256 = "b303b52b9d0cb2f4fc4def2f4f2800a23052d6a0c710dff00981b714a5d6fc68"

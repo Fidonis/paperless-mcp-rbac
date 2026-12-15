@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from fastmcp.exceptions import ToolError
 from papaia_kit.audit import validate_event
+from papaia_kit.audit.transport import IngestError
 from papaia_kit.audit.writer import FileAuditWriter
 
 from auth.models import OIDCClaims
@@ -565,6 +566,44 @@ async def test_rows_are_delivered_in_order_and_leave_the_outbox(tmp_path: Path) 
     assert [(r["source_seq"], r["operation"]) for r in sent] == [
         (1, "list_tags"), (2, "get_document")
     ]
+
+
+class RefusingTransport(AckingTransport):
+    """Stores the rows before the refused one; 422 once that row comes first."""
+
+    def send(self, body: bytes) -> bytes:
+        accepted: list[bytes] = []
+        for line in body.splitlines():
+            if json.loads(line)["operation"] == "get_document":
+                break
+            accepted.append(line)
+        if not accepted:
+            code = "audit.invalid_submission"
+            raise IngestError("rejected", f"status 422 {code}", status=422, code=code)
+        return super().send(b"\n".join(accepted))
+
+
+async def test_a_row_refused_for_good_does_not_hold_back_later_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = RefusingTransport()
+    monkeypatch.setattr("mcp_app.audit.HttpsIngestTransport", lambda **_: transport)
+    settings = _ingest_settings(tmp_path, tmp_path / "audit" / "outbox.sqlite3")
+    trail = AuditTrail.from_settings(settings, "paperless.documents")
+    assert isinstance(trail.outbox, FileAuditWriter)
+    for operation in ("list_tags", "get_document", "list_correspondents"):
+        await trail.record(trail.row(PERSON, correlation_id="cid", operation=operation,
+                                     effect="read", result="allowed"))
+    for _ in range(10):
+        if trail.outbox.status().depth == 0:
+            break
+        trail.outbox.deliver_once()
+    sent = [json.loads(line) for body in transport.bodies for line in body.splitlines()]
+    assert [(r["source_seq"], r["operation"]) for r in sent] == [
+        (1, "list_tags"), (2, "audit_outbox.quarantine"), (3, "list_correspondents")
+    ]
+    assert sent[1]["writer"] == "mcp-paperless/audit-delivery"
+    assert trail.outbox.status().quarantined == 1
 
 
 async def test_app_lifespan_starts_and_stops_delivery(tmp_path: Path) -> None:

@@ -15,7 +15,9 @@ Each row goes two ways:
 - **the platform's audit ingest**, when ``AUDIT_URL`` is set: through the kit's
   ``FileAuditWriter``, an outbox in a SQLite file of its own, and its delivery
   loop, which sends the rows over mutual TLS with the source's client
-  certificate and deletes a row only after the ingest acknowledged it.
+  certificate and deletes a row only after the ingest acknowledged it. A row the
+  ingest refuses for good is set aside and a marker without its content is sent
+  in its place.
 
 An audit failure is logged and never replaces the answer of the call. The
 writer validates every row against the kit's schema first; an invalid row is
@@ -137,7 +139,14 @@ class AuditTrail:
                 ca_file=str(settings.audit_ca_file),
                 url=settings.audit_url,
             )
-            outbox = FileAuditWriter(Path(settings.audit_outbox_file), transport)
+            # With the source's name (the part of the writer before "/") the kit sets a
+            # row the ingest refuses for good aside and sends a marker in its place,
+            # so it never holds back the later rows.
+            outbox = FileAuditWriter(
+                Path(settings.audit_outbox_file),
+                transport,
+                source=settings.audit_writer.split("/", 1)[0],
+            )
             logger.info("audit rows are delivered to the audit ingest through the outbox")
         elif not settings.audit_stderr:
             logger.warning("audit rows are neither delivered nor written to standard error")
