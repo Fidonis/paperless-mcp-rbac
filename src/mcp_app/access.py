@@ -104,7 +104,18 @@ def _now() -> str:
 
 
 async def describe_access(client: httpx.AsyncClient) -> dict[str, Any]:
-    """``{scopes, as_of}``: per resource type the ids the caller holds each set of rights on."""
+    """``{scopes, as_of}``: per resource type the ids the caller holds each set of rights on.
+
+    A caller the gate does not admit (no role of the archive) holds no rights:
+    the answer says so with no scopes, so a caller tells "no access" from an
+    error."""
+    try:
+        return await _describe_access(client)
+    except api.UnknownUserError:
+        return {"scopes": [], "as_of": _now()}
+
+
+async def _describe_access(client: httpx.AsyncClient) -> dict[str, Any]:
     grants = grants_from(await api.get_ui_settings(client))
     scopes: list[dict[str, Any]] = []
     for resource_type, (path, model) in RESOURCE_TYPES.items():
@@ -135,10 +146,15 @@ async def describe_access(client: httpx.AsyncClient) -> dict[str, Any]:
 async def check_access(
     client: httpx.AsyncClient, resources: Sequence[int], right: str
 ) -> dict[str, Any]:
-    """``{results}``: for each asked document, in order, whether the caller holds ``right``."""
+    """``{results}``: for each asked document, in order, whether the caller holds ``right``.
+
+    A caller the gate does not admit holds no right on any document."""
     path, model = RESOURCE_TYPES["document"]
     asked = sorted(set(resources))
-    rows = await api.list_permission_rows(client, path, limit=len(asked), ids=asked)
+    try:
+        rows = await api.list_permission_rows(client, path, limit=len(asked), ids=asked)
+    except api.UnknownUserError:
+        rows = []
     visible = {row_id: row for row in rows or [] if (row_id := _row_id(row)) is not None}
     grants = Grants(known=False)
     if right != "read" and visible:

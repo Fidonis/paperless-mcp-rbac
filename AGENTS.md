@@ -39,13 +39,18 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/auth/models.py` | `OIDCClaims` Pydantic model (`sub`, `preferred_username`) |
 | `src/mcp_app/middleware.py` | `OIDCAuthMiddleware`: ASGI middleware wiring auth into every request |
 | `src/mcp_app/server.py` | `create_app()`: assembles middleware + FastMCP app |
-| `src/mcp_app/tools.py` | `register_tools()`: the 17 tools, each registered as its declared operation |
-| `src/mcp_app/operations.json` | The declared operations (name, effect, retry, input/output schema) of catalog entry `paperless.documents` |
+| `src/mcp_app/tools.py` | `register_tools()`: the 20 tools, each registered as its declared operation |
+| `src/mcp_app/operations.json` | The declared operations (name, version, effect, retry, input/output schema) of catalog entry `paperless.documents` |
 | `src/mcp_app/operations.py` | `DeclaredTool`: reports the declared input schema and checks every call against it |
 | `src/mcp_app/access.py` | `describe_access` / `check_access`: the caller's own rights (ids and rights only) |
+| `src/mcp_app/personal.py` | `PersonalArea`: the personal area of Mein Bereich (settings, summary, export) on its own TLS port (`ME_TLS_DIR`, `ME_PORT`) |
 | `src/paperless/client.py` | `paperless_client()`: ephemeral `httpx.AsyncClient` factory (remote-user and gate header) |
 | `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
 | `src/paperless/api.py` | Typed async wrappers for the Paperless REST API |
+| `src/paperless/retention.py` | `RetentionPolicy`: a document's retention date (custom field, retention table); fails closed |
+| `src/mcp_app/audit.py` | `AuditTrail`: one `papaia.audit/1` row per call, standard error copy, kit outbox (`FileAuditWriter`) and delivery loop |
+| `src/mcp_app/prefs.py` | `PrefsSync`: language and appearance from the preference store into the person's Paperless UI settings (opt-in, `PREFS_URL`) |
+| `kit.lock`, `vendor/papaia-kit/` | The vendored papaia-kit wheel with its SHA-256; a path source of `src/pyproject.toml` |
 
 ---
 
@@ -185,7 +190,12 @@ PRs are **squash-merged**. The PR title becomes the sole commit on `main`.
 1. The tool must first be declared: the catalog entry `paperless.documents` of the papaia
    add-ons lists every tool with its effect, retry class and input schema. Add the same
    declaration to `src/mcp_app/operations.json`; `tools/list` reports that schema and
-   every call is checked against it.
+   every call is checked against it. The catalog takes each name once: a changed input
+   schema raises the operation's `version` in place, and the new version must read every
+   input of the earlier one the same way. Every operation names its `data_class_max`; a
+   `write`, `send`, `delete` or `check` operation also names its `resource` (`type`, and
+   `id_field` unless it creates the object). Refusals use a `ToolError` whose message
+   starts with a code (`<code>: …`).
 2. Add a typed async wrapper in `src/paperless/api.py` (follow the existing pattern).
 3. Add the tool function to `register_tools()` in `src/mcp_app/tools.py` and to its
    `tools` list; it is registered with `declared_tool()` under its declared name. Its
@@ -216,6 +226,8 @@ See `src/.env.example` for the full list and descriptions.
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | Seconds per Paperless request. |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | 10 MiB cap on file downloads. |
 | `PAPERLESS_GATE_SECRET_FILE` | — | Optional. Secret file of a gate in front of Paperless; sent as `X-Papaia-Gate`, read anew per request, never logged. |
+| `PAPERLESS_RETENTION_FIELD` | `Retain until` | Custom field (date) with a document's retention date; `delete_document` refuses while it runs. Empty keeps the default. |
+| `PAPERLESS_RETENTION_TABLE` | — | Optional. YAML table document type id → years from the end of the `created` year; read anew per check; malformed refuses every deletion. |
 | `MCP_HOST` | `0.0.0.0` | Bind address. |
 | `MCP_PORT` | `8000` | Listen port. |
 | `LOG_LEVEL` | `INFO` | Python logging level. |

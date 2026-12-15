@@ -9,6 +9,7 @@ import json
 import logging
 from typing import Any, cast
 
+from papaia_kit.correlation import correlation_id_from_headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from auth.oidc import InvalidTokenError, OIDCValidator
@@ -17,6 +18,13 @@ logger = logging.getLogger(__name__)
 
 # Key used to store OIDCClaims in scope["state"]. Also consumed by tools.py.
 STATE_CLAIMS = "oidc_claims"
+# The verified bearer token itself, kept only for the token exchange of the
+# preference sync (mcp_app.prefs). Never logged, never written anywhere.
+STATE_TOKEN = "oidc_token"  # noqa: S105 - a key name, not a secret
+# The request's correlation id: the caller's X-Papaia-Correlation-Id when it
+# is valid, else a new one (papaia_kit.correlation). Audit rows and every call
+# to Paperless carry it.
+STATE_CORRELATION_ID = "correlation_id"
 
 _PUBLIC_PATHS = frozenset({"/health", "/healthz"})
 
@@ -64,6 +72,13 @@ class OIDCAuthMiddleware:
         # Request.state. Pre-populating it here is equivalent.
         state = scope.setdefault("state", {})
         state[STATE_CLAIMS] = claims
+        state[STATE_TOKEN] = token
+        state[STATE_CORRELATION_ID] = correlation_id_from_headers(
+            [
+                (cast(bytes, name).decode("latin-1"), cast(bytes, value).decode("latin-1"))
+                for name, value in scope.get("headers", [])
+            ]
+        )
 
         await self.app(scope, receive, send)
 

@@ -12,6 +12,52 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [0.3.0] - 2026-12-16
+
+### Added
+- Retention guard (#43): `delete_document` refuses while a document's retention
+  period runs, and `update_document` refuses a change of `custom_fields` or
+  `document_type` that would end it earlier. The date comes from the custom
+  field `PAPERLESS_RETENTION_FIELD` (default `Retain until`) or, when that is
+  empty, from the optional YAML table `PAPERLESS_RETENTION_TABLE` (years per
+  document type). A date that cannot be told for certain refuses the deletion.
+  `get_document_metadata` shows the date in `retention`.
+- `add_tags` and `remove_tags` (#44) change single tags of a document;
+  `update_document` with `tags` still replaces the whole list.
+- Filters of `search_documents` (#45, declared as version 2): `correspondent`,
+  `document_type`, `tags_all`, `added_after`, `added_before` and `inbox`. A call
+  with the parameters of version 1 is answered as before. `list_custom_fields`
+  lists the custom fields.
+- One `papaia.audit/1` row per tool call (#42, #49): always a copy on standard
+  error (`AUDIT_STDERR`), and with `AUDIT_URL` delivered to the platform's audit
+  ingest through an outbox file over mutual TLS. The outbox
+  (`AUDIT_OUTBOX_FILE`) needs a persistent volume at `/var/lib/paperless-mcp`.
+  A row the ingest refuses for good is set aside and a marker takes its place;
+  with `PAPAIA_HALT_DIR` nothing is set aside while the platform is being
+  updated.
+- Personal area for Mein Bereich on its own TLS port (`ME_TLS_DIR`, `ME_PORT`
+  8443): settings, a summary with counts and an export of the metadata of what
+  the person owns, for persons and the client `papaia-me` only.
+- Language and appearance of Mein Bereich for the person's Paperless settings,
+  opt-in with `PREFS_URL`. It has no effect yet: the name register of the
+  platform kit grants `mcp-paperless` no token exchange.
+- `/healthz` answers like `/health`.
+
+### Changed
+- `describe_access` and `check_access` answer a person without a role of the
+  archive with no rights instead of `paperless_unknown_user` (#52).
+- The server uses the vendored `papaia-kit` 0.4.0 (`kit.lock`,
+  `vendor/papaia-kit/`).
+
+### Security
+- Raises `fastmcp` to 3.4.10 (GHSA-7xgj-8392-5q4r), `python-multipart` to 0.0.31
+  (CVE-2026-53540), `opentelemetry-api` to 1.45.2 (CVE-2026-114603,
+  CVE-2026-126360), `joserfc` to 1.7.6 (CVE-2026-119284) and `pydantic-settings`
+  to 2.14.2 (CVE-2026-58203), each to the first fixed version.
+- The image raises `login.defs` and `passwd` to exactly 1:4.17.5-0+deb13u1
+  (CVE-2026-150246); the Debian archive no longer carries the version 0.2.2
+  pinned.
+
 ## [0.2.2] - 2026-12-12
 
 ### Security
@@ -89,7 +135,8 @@ based on merged pull requests; this file mirrors the published releases.
 - An OIDC discovery document whose `issuer` is `null` (or not a non-empty
   string) is refused; before, `null` turned the issuer check of the token off.
 
-[Unreleased]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.1.1...v0.2.0
