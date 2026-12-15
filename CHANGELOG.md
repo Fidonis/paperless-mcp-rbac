@@ -54,6 +54,9 @@ based on merged pull requests; this file mirrors the published releases.
   (CVE-2026-53540), `opentelemetry-api` to 1.45.2 (CVE-2026-114603,
   CVE-2026-126360), `joserfc` to 1.7.6 (CVE-2026-119284) and `pydantic-settings`
   to 2.14.2 (CVE-2026-58203), each to the first fixed version.
+- The image raises `login.defs` and `passwd` to exactly 1:4.17.5-0+deb13u1
+  (CVE-2026-150246); the Debian archive no longer carries the version 0.2.2
+  pinned.
 
 ## [0.2.2] - 2026-12-12
 
