@@ -1,5 +1,5 @@
-"""The tools as the catalog declares them: names, input schemas, effects, and the
-15 tools of 0.1 with unchanged parameters; error mapping through the server."""
+"""The tools as the catalog declares them: names, versions, input schemas, effects,
+and the 15 tools of 0.1 with their parameters kept; error mapping through the server."""
 from __future__ import annotations
 
 import base64
@@ -12,7 +12,7 @@ import pytest
 import respx
 from conftest import PAPERLESS, error_text, make_settings
 
-from mcp_app.operations import OPERATIONS
+from mcp_app.operations import OPERATIONS, load_operations
 
 DECLARATION = Path(__file__).resolve().parent.parent / "src" / "mcp_app" / "operations.json"
 
@@ -41,6 +41,18 @@ TOOLS_01: dict[str, dict[str, bool]] = {
     "create_correspondent": {"name": True},
 }
 STANDARD = {"describe_access", "check_access"}
+# Tools added after 0.2.
+ADDED = {"list_custom_fields", "add_tags", "remove_tags"}
+# search_documents as 0.1 declared it (version 1); version 2 adds optional filters.
+SEARCH_01 = {
+    "query": {"type": "string", "maxLength": 500},
+    "page": {"type": "integer", "minimum": 1},
+    "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+    "ordering": {"type": "string", "pattern": "^-?[a-z_]{1,40}$"},
+}
+SEARCH_FILTERS = {
+    "correspondent", "document_type", "tags_all", "added_after", "added_before", "inbox",
+}
 
 
 @pytest.fixture
@@ -51,12 +63,35 @@ async def tools(mcp_client) -> dict[str, dict[str, Any]]:
 
 
 def test_declaration_names_every_tool_once() -> None:
+    """The catalog takes each operation name once (papaia add-ons check), so a
+    name carries a single version."""
     data = json.loads(DECLARATION.read_text(encoding="utf-8"))
     assert data["entry"] == "paperless.documents"
     assert data["audience"] == "mcp-paperless"
     names = [op["name"] for op in data["operations"]]
-    assert len(names) == len(set(names)) == 17
-    assert set(names) == set(TOOLS_01) | STANDARD
+    assert len(names) == len(set(names)) == 20
+    assert set(names) == set(TOOLS_01) | STANDARD | ADDED
+    versions = {op["name"]: op["version"] for op in data["operations"]}
+    assert versions.pop("search_documents") == 2
+    assert set(versions.values()) == {1}
+
+
+def test_a_name_declared_twice_is_refused(tmp_path: Path) -> None:
+    data = json.loads(DECLARATION.read_text(encoding="utf-8"))
+    again = dict(data["operations"][0], version=data["operations"][0]["version"] + 1)
+    data["operations"].append(again)
+    path = tmp_path / "operations.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="declared twice"):
+        load_operations(path)
+
+
+def test_search_version_2_reads_every_version_1_input_the_same() -> None:
+    schema = OPERATIONS["search_documents"].input_schema
+    properties = schema["properties"]
+    assert {field: properties[field] for field in SEARCH_01} == SEARCH_01
+    assert set(properties) == set(SEARCH_01) | SEARCH_FILTERS
+    assert "required" not in schema and schema["additionalProperties"] is False
 
 
 async def test_tools_list_reports_exactly_the_declared_operations(tools: dict[str, Any]) -> None:
@@ -83,7 +118,9 @@ async def test_annotations_follow_effect_and_retry(tools: dict[str, Any]) -> Non
 async def test_tools_of_01_keep_their_parameters(tools: dict[str, Any]) -> None:
     for name, parameters in TOOLS_01.items():
         schema = tools[name]["inputSchema"]
-        assert set(schema.get("properties", {})) == set(parameters), name
+        # search_documents version 2 adds optional filters only.
+        added = SEARCH_FILTERS if name == "search_documents" else set()
+        assert set(schema.get("properties", {})) == set(parameters) | added, name
         required = {p for p, needed in parameters.items() if needed}
         assert set(schema.get("required", [])) == required, name
         assert schema["additionalProperties"] is False, name
@@ -161,7 +198,8 @@ async def test_null_for_a_required_field_is_refused(mcp_client) -> None:
         ("search_documents", {"query": "invoice"}, "GET", "/api/documents/"),
         ("get_document", {"id": 3}, "GET", "/api/documents/3/"),
         ("update_document", {"id": 3, "title": "x"}, "PATCH", "/api/documents/3/"),
-        ("delete_document", {"id": 3}, "DELETE", "/api/documents/3/"),
+        # The retention check reads the document first.
+        ("delete_document", {"id": 3}, "GET", "/api/documents/3/"),
         ("add_note", {"id": 3, "note": "n"}, "POST", "/api/documents/3/notes/"),
         ("create_tag", {"name": "t"}, "POST", "/api/tags/"),
         ("list_document_types", {}, "GET", "/api/document_types/"),

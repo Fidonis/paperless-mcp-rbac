@@ -55,6 +55,7 @@ src/                       # uv project: the FastMCP server
     client.py              # per-request httpx.AsyncClient with remote-user (and gate) header
     gate.py                # gate secret file, read anew for every request
     api.py                 # typed REST wrappers + error mapping
+    retention.py           # retention date of a document (custom field, retention table)
   mcp_app/                 # named `mcp_app` to avoid shadowing the installed `mcp` SDK
     server.py              # FastMCP instance + Starlette app wiring
     middleware.py          # ASGI auth middleware: validate OIDC, attach claims
@@ -73,7 +74,10 @@ tests/
   test_auth.py             # unit tests: OIDC claims, header construction, error mapping
   test_gate.py             # gate secret: every request, rotation, missing/empty file
   test_access.py           # describe_access / check_access
-  test_tools.py            # declared schemas, unchanged parameters, error mapping
+  test_tools.py            # declared schemas and versions, kept parameters, error mapping
+  test_search.py           # filters of search_documents, list_custom_fields
+  test_tags.py             # add_tags / remove_tags
+  test_retention.py        # retention check of delete_document, retention in get_document_metadata
 ```
 
 ## Setup
@@ -119,6 +123,8 @@ Important variables:
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | HTTP timeout for Paperless calls in seconds |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | Maximum response size for `download_document` |
 | `PAPERLESS_GATE_SECRET_FILE` | — (unset) | File with the secret of a gate in front of Paperless; when set, every Paperless request carries it in `X-Papaia-Gate` |
+| `PAPERLESS_RETENTION_FIELD` | `Retain until` | Name of the Paperless custom field (data type date) holding a document's retention date, see [Retention](#retention) |
+| `PAPERLESS_RETENTION_TABLE` | — (unset) | Optional YAML file mapping document type ids to retention periods in years, see [Retention](#retention) |
 | `MCP_HOST` | `0.0.0.0` | Listen address |
 | `MCP_PORT` | `8000` | Listen port |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
@@ -139,7 +145,8 @@ docker compose -f docker/docker-compose.yml up -d
 ```
 
 This builds the image from `docker/Dockerfile` and starts the `mcp-server` container
-on port 8000 with a `/health` health-check. Every variable is documented in
+on port 8000 with a `/health` health-check (`/healthz` answers the same; it is the
+path the papaia platform's `doctor` probes). Every variable is documented in
 `docker/.env.example`.
 
 ## Tools
@@ -158,20 +165,43 @@ counts as left out. The MCP tool annotations follow the declared effect (`read`,
 
 | Tool | Paperless endpoint |
 |---|---|
-| `search_documents(query, page, page_size, ordering)` | `GET /api/documents/` |
+| `search_documents(query, page, page_size, ordering, correspondent, document_type, tags_all, added_after, added_before, inbox)` | `GET /api/documents/` |
 | `get_document(id)` | `GET /api/documents/{id}/` |
-| `get_document_metadata(id)` | `GET /api/documents/{id}/metadata/` |
+| `get_document_metadata(id)` | `GET /api/documents/{id}/metadata/`, plus `retention` (see [Retention](#retention)) |
 | `get_document_content(id)` | `GET /api/documents/{id}/` — returns `content` field (OCR text) |
 | `download_document(id)` | `GET /api/documents/{id}/download/` (size-capped) |
 | `list_tags()` | `GET /api/tags/` |
 | `list_correspondents()` | `GET /api/correspondents/` |
 | `list_document_types()` | `GET /api/document_types/` |
+| `list_custom_fields()` | `GET /api/custom_fields/` — `{count, results, truncated}`: `id`, `name` and `data_type` of each field, read page by page; `count` is the number of visible fields, at most 1000 are listed (`truncated` true when there are more) |
 | `get_notes(id)` | `GET /api/documents/{id}/notes/` |
 
 `page_size` is 1 to 100. For LLM use, prefer `get_document_content` over
 `download_document` — it returns the extracted OCR text rather than the binary file.
 `download_document` returns the file as `data_base64`. `get_notes` returns
 `{id, notes}`.
+
+#### Filters of `search_documents`
+
+`search_documents` is declared in version 2: next to `query`, `page`, `page_size` and
+`ordering` of version 1 it takes filters, all optional and combinable with each other and
+with `query`. A document is listed only when it matches every given filter, and
+only when Paperless lets the caller see it.
+
+| Parameter | Meaning | Paperless filter |
+|---|---|---|
+| `correspondent` | correspondent id (≥ 1) | `correspondent__id` |
+| `document_type` | document type id (≥ 1) | `document_type__id` |
+| `tags_all` | 1 to 100 distinct tag ids; the document carries all of them | `tags__id__all` |
+| `added_after` | ISO 8601 date-time with time zone (`2026-12-01T08:30:00Z`); documents added strictly after it | `added__gt` |
+| `added_before` | ISO 8601 date-time with time zone; documents added strictly before it | `added__lt` |
+| `inbox` | `true`: documents carrying an inbox tag; `false`: documents carrying none | `is_in_inbox` |
+
+The catalog holds each operation name once, so version 2 replaces version 1. A call that
+uses only the parameters of version 1 is answered exactly as before.
+Invalid filter values (an id below 1, more than 100 or repeated tags, a date-time without
+time zone or with an impossible date, `added_before` not after `added_after`) are refused
+with `invalid_input: <field>: <rule>` before anything is sent to Paperless.
 
 ### Write tools
 
@@ -182,14 +212,106 @@ a `ToolError` with the Paperless status code.
 |---|---|
 | `upload_document(file_base64, filename, title?, correspondent?, document_type?, tags?, created?)` | `POST /api/documents/post_document/` |
 | `update_document(id, title?, tags?, correspondent?, document_type?, owner?, custom_fields?)` | `PATCH /api/documents/{id}/` |
+| `add_tags(id, tags)` | `POST /api/documents/bulk_edit/` (`modify_tags`) |
+| `remove_tags(id, tags)` | `POST /api/documents/bulk_edit/` (`modify_tags`) |
 | `delete_document(id)` | `DELETE /api/documents/{id}/` |
 | `add_note(id, note)` | `POST /api/documents/{id}/notes/` |
 | `create_tag(name, color?)` | `POST /api/tags/` |
 | `create_correspondent(name)` | `POST /api/correspondents/` |
 
+`delete_document` is refused with `retention_active` while the document's retention
+period runs, see [Retention](#retention).
+
 `upload_document` returns `{task_id}` (Paperless consumes the file in the background);
-`add_note` returns `{id, notes}`. Callers confirm the delete right with `check_access`
+`add_note` returns `{id, notes}`.
+
+`update_document` with `tags` replaces the document's **whole** tag list. To change
+single tags, use `add_tags` and `remove_tags`: `tags` is a list of 1 to 100 distinct tag
+ids, and only those tags change, so two calls that tag the same document at the same
+time both take effect. Both are idempotent (`retry: idempotent`): adding a tag the
+document carries or removing one it does not carry succeeds and changes nothing. Before
+anything changes, the server checks that the caller can see and change the document
+(`not_found` or `forbidden` otherwise) and can see every tag (`unknown_tags: <ids>`
+otherwise); Paperless checks the rights once more. Paperless also adds the parent tags of
+a nested tag and removes the child tags of a removed one. The answer is
+`{id, added, removed}`, plus `task_id` when Paperless runs the change as a task
+(Paperless 3). Callers confirm the right `write` with `check_access` first, as for
+`update_document`. Callers confirm the delete right with `check_access`
 before `delete_document` (the catalog marks it `server_and_check_access`).
+
+### Retention
+
+`delete_document` refuses to delete a document whose retention period runs. The check
+runs in this server for every call, whoever calls and whatever the caller confirmed
+before; nothing is deleted when it refuses.
+
+The retention date of a document comes from:
+
+1. the Paperless custom field named `PAPERLESS_RETENTION_FIELD` (default `Retain until`,
+   data type date): its value is the last day the document is kept;
+2. when that field is empty or the document does not carry it, the retention table
+   `PAPERLESS_RETENTION_TABLE`, if one is set: the period of the document's type in whole
+   years, counted from the end of the calendar year of its `created` date. A period of 10
+   years keeps a document created on 2026-03-01 until 2036-12-31.
+
+The table is a YAML file, read again for every check, so an edit applies without a
+restart:
+
+```yaml
+# Retention periods per Paperless document type (id: years). Examples only;
+# confirm every period for your own records.
+document_types:
+  12: 10   # booking records
+  7: 6     # business letters
+```
+
+A file with comments only, or `document_types:` without entries, is an empty table.
+
+A document is kept while today (UTC) is on or before its retention date; from the day
+after, it can be deleted. A document without a date from the field or the table is
+deleted as before. The server finds the field by its name on every check and holds no
+account of its own, so it cannot check the field at start: renaming or deleting the
+field in Paperless ends every retention date it holds. After a rename, set
+`PAPERLESS_RETENTION_FIELD` to the new name. Whenever the date cannot be told for certain, the deletion is refused
+(fail closed):
+
+| Error | Cause |
+|---|---|
+| `retention_active: document <id> is kept until <date> (retention field\|table); nothing was deleted` | The retention date is today or later. |
+| `retention_invalid: …` | The field value is not a date, the retention field is not of data type date, not unique or exists only with its name in another case, the document carries the retention field more than once, the table is missing, unreadable or malformed (not YAML, a key that is not a document type id or given twice, a period that is not 1 to 200 whole years), or the table applies and the document has no usable `created` date. |
+| `retention_unverifiable: …` | The document carries custom fields, but Paperless does not let the caller look up custom fields, so the retention field cannot be identified. Give the account the permission to view custom fields. |
+
+A missing, unreadable or malformed table is also logged at start (the file name and the
+reason), and every deletion is refused until it is fixed.
+
+While a retention period runs, `update_document` refuses (`retention_active`, nothing
+changed) a change of `custom_fields` or `document_type` that would remove the retention
+date or bring it forward: clearing or emptying the retention field, an earlier date, or
+a document type with no or a shorter period. A later date is accepted. `custom_fields`
+naming the same field more than once is refused with `invalid_input` before Paperless
+is asked. When the current or the resulting date cannot be told for certain, the change
+is refused with the `retention_invalid` / `retention_unverifiable` error as above. So
+while the retention table is missing, unreadable or malformed, or for an account that
+may not view custom fields (on a document carrying custom fields), every
+`update_document` call that changes `custom_fields` or `document_type` is refused (fail
+closed). Tags, title, owner and correspondent do not take part in the retention and are
+not checked. A retention date that cannot be read (for example a malformed field value)
+is corrected in Paperless itself, not through this server.
+
+`get_document_metadata` adds `retention: {until, source, active, error}`: the effective
+date (`YYYY-MM-DD` or null), where it comes from (`field` or `table`), whether
+`delete_document` refuses now, and the error code when the date cannot be told (then
+`active` is true). Both read only `id`, `document_type`, `created` and `custom_fields` of
+the document, never its content.
+
+This is a technical safeguard against early deletion through this server, not legal
+advice. Which periods apply to which records is the operator's decision; example periods
+are no warranty. Deletion in the Paperless web interface or through its API directly is
+not covered, and neither is a change of the retention field or the document type made
+there or by a Paperless workflow (for example a "Removal" action triggered by an update
+or a tag added through this server): such a change can clear the retention field outside
+this server, and a later `delete_document` then sees the date as it is. Restrict those
+rights and workflows in Paperless where the retention matters.
 
 ### Standard operations: your own rights
 
@@ -227,6 +349,8 @@ would allow.
 | `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. |
 | `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
+| `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
+| `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document`, or an `update_document` that would end a retention earlier, refused, see [Retention](#retention). |
 
 ## Security
 
@@ -272,7 +396,7 @@ PAPERLESS_GATE_SECRET_FILE=/run/papaia/secrets/paperless-gate/secret
 - The file is read again for every request: after a rotation (`gate.sh rotate mcp` in
   the add-on) the next call already uses the new secret, without a restart.
 - A missing, empty or malformed file does not stop the server: it logs a warning at
-  start (the file name, never the value), `/health` stays `ok`, and every tool call
+  start (the file name, never the value), `/healthz` and `/health` stay `ok`, and every tool call
   answers `paperless_gate_secret_unavailable` until the file is there.
 - The secret never appears in a log line, an error or a tool answer.
 - The caller's `X-Papaia-Correlation-Id` (letters, digits and `-`, at most 64) is passed
@@ -284,7 +408,9 @@ works on the bearer token alone as before.
 
 ### Token handling
 
-- `/health` is open; every other path requires a valid Bearer token.
+- `/healthz` and `/health` are open and answer `{"status": "ok"}` (the form `healthz.v1`
+  of the papaia platform kit) without any value of the configuration; every other path
+  requires a valid Bearer token.
 - Token claims (including `preferred_username`) are never written to logs. Request URLs
   to Paperless, which can carry a search text, are logged only with `LOG_LEVEL=DEBUG`.
 - The server holds no Paperless admin credentials. A missing or invalid OIDC token

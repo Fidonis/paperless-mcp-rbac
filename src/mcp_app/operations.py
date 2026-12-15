@@ -6,7 +6,8 @@ schema exposes.v1): name, effect, retry class, input and output schema.
 ``tools/list`` reports exactly these schemas, and a call is checked against the
 input schema before it runs, so what the catalog promises and what the server
 accepts are the same. A change of an input schema is a change of the
-declaration and needs a new operation ``version`` there.
+declaration and needs a new operation ``version`` there. Each name is declared
+once, as the catalog requires: its version is the one this server serves.
 """
 from __future__ import annotations
 
@@ -43,6 +44,15 @@ GATE_REFUSED = (
 
 
 @dataclass(frozen=True)
+class Resource:
+    """The kind of object an operation acts on and the input field holding its id
+    (None for a create, which names no existing object yet)."""
+
+    type: str
+    id_field: str | None = None
+
+
+@dataclass(frozen=True)
 class Operation:
     name: str
     version: int
@@ -50,6 +60,8 @@ class Operation:
     retry: str
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
+    data_class_max: str
+    resource: Resource | None = None
 
     @property
     def annotations(self) -> ToolAnnotations:
@@ -63,16 +75,23 @@ class Operation:
 
 
 def load_operations(path: Path = _DECLARATION) -> dict[str, Operation]:
+    """Every declared operation by name; a name declared twice is refused."""
     data = json.loads(path.read_text(encoding="utf-8"))
     operations: dict[str, Operation] = {}
     for item in data["operations"]:
-        operations[item["name"]] = Operation(
-            name=item["name"],
+        name = item["name"]
+        if name in operations:
+            raise ValueError(f"operation {name} is declared twice")
+        resource = item.get("resource")
+        operations[name] = Operation(
+            name=name,
             version=item["version"],
             effect=item["effect"],
             retry=item["retry"],
             input_schema=item["input_schema"],
             output_schema=item["output_schema"],
+            data_class_max=item["data_class_max"],
+            resource=Resource(resource["type"], resource.get("id_field")) if resource else None,
         )
     return operations
 
