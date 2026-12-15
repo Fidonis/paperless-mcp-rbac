@@ -49,6 +49,12 @@ based on merged pull requests; this file mirrors the published releases.
 - The server uses the vendored `papaia-kit` 0.4.0 (`kit.lock`,
   `vendor/papaia-kit/`).
 
+### Security
+- Raises `fastmcp` to 3.4.10 (GHSA-7xgj-8392-5q4r), `python-multipart` to 0.0.31
+  (CVE-2026-53540), `opentelemetry-api` to 1.45.2 (CVE-2026-114603,
+  CVE-2026-126360), `joserfc` to 1.7.6 (CVE-2026-119284) and `pydantic-settings`
+  to 2.14.2 (CVE-2026-58203), each to the first fixed version.
+
 ## [0.2.2] - 2026-12-12
 
 ### Security
