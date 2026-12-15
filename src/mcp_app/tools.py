@@ -12,7 +12,7 @@ import base64
 import logging
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import httpx
@@ -520,8 +520,8 @@ def _instant(field: str, value: str | None) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        if parsed.tzinfo is None:
+            raise ValueError("no time zone")
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):  # overflow: before year 1 or after 9999 in UTC
         raise ToolError(f"invalid_input: {field}: format") from None
-    if parsed.tzinfo is None:
-        raise ToolError(f"invalid_input: {field}: format")
-    return parsed

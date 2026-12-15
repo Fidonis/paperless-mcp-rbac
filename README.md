@@ -193,7 +193,7 @@ counts as left out. The MCP tool annotations follow the declared effect (`read`,
 
 | Tool | Paperless endpoint |
 |---|---|
-| `search_documents(query, page, page_size, ordering, correspondent, document_type, tags_all, added_after, added_before)` | `GET /api/documents/` |
+| `search_documents(query, page, page_size, ordering, correspondent, document_type, tags_all, added_after, added_before, inbox)` | `GET /api/documents/` |
 | `get_document(id)` | `GET /api/documents/{id}/` |
 | `get_document_metadata(id)` | `GET /api/documents/{id}/metadata/`, plus `retention` (see [Retention](#retention)) |
 | `get_document_content(id)` | `GET /api/documents/{id}/` — returns `content` field (OCR text) |

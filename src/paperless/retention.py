@@ -157,7 +157,8 @@ class RetentionTable:
             data = yaml.load(raw.decode("utf-8"), Loader=_UniqueKeyLoader)
         except _DuplicateKeyError:
             raise self._invalid("malformed (a key is given twice)") from None
-        except (UnicodeDecodeError, yaml.YAMLError):
+        except (ValueError, RecursionError, yaml.YAMLError):
+            # ValueError: not UTF-8, or a number or date PyYAML cannot build.
             raise self._invalid("malformed (not YAML)") from None
         if data is None:
             return {}
