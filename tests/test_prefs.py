@@ -392,7 +392,7 @@ def test_prefs_settings_come_together(tmp_path: Path, values: dict[str, Any], me
 
 
 def test_the_kit_does_not_let_the_bearer_only_client_exchange_yet(tmp_path: Path) -> None:
-    """papaia-kit 0.3.1 registers mcp-paperless without token exchange.
+    """papaia-kit 0.4.0 registers mcp-paperless without token exchange.
 
     Until the register allows it, switching the sync on stops the start with
     the kit's reason; this test fails once a kit release lifts the limit.
