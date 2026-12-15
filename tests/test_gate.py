@@ -10,6 +10,7 @@ import httpx
 import pytest
 import respx
 from conftest import PAPERLESS, SECRET, error_text, make_settings
+from papaia_kit.correlation import is_valid_correlation_id
 
 from config import Settings
 from paperless.client import GateRefusedError, paperless_client
@@ -232,7 +233,9 @@ async def test_tool_call_sends_secret_identity_and_correlation_id(secret_file: P
     assert first[GATE_HEADER] == SECRET
     assert first["X-Papaia-Remote-User"] == "anna"
     assert first["X-Papaia-Correlation-Id"] == "cid-123"
-    assert "x-papaia-correlation-id" not in {k.lower() for k in second}
+    # An invalid id is replaced by a new one, never passed on (papaia_kit.correlation).
+    assert second["X-Papaia-Correlation-Id"] != "not valid!"
+    assert is_valid_correlation_id(second["X-Papaia-Correlation-Id"])
 
 
 @respx.mock

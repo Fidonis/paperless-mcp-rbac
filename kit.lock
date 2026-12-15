@@ -1,0 +1,17 @@
+# papaia-kit files used by this repository.
+#
+# The kit has no public package index yet. Its release wheel is kept under
+# vendor/papaia-kit/<version>/ and bound as a path source in src/pyproject.toml;
+# src/uv.lock carries the same SHA-256. The wheel is the file of the kit's
+# reproducible release build (`make release`) of the tag at the commit below,
+# copied unchanged. tests/test_kit_lock.py checks that this file, the folder
+# and src/uv.lock agree. Check by hand with:
+#   shasum -a 256 vendor/papaia-kit/0.3.1/papaia_kit-0.3.1-py3-none-any.whl
+# and rebuild in a kit checkout with: make release-verify TAG=v0.3.1
+
+version = "0.3.1"
+commit = "b2fbce57f766bf0b65737d66efe33b65fc0d5741"
+
+[[files]]
+path = "vendor/papaia-kit/0.3.1/papaia_kit-0.3.1-py3-none-any.whl"
+sha256 = "cc0828b8eb051c145101d11d0213b649677dd354e636e848313366ef5ef86c6c"

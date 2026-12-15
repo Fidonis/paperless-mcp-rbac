@@ -20,6 +20,15 @@ UNKNOWN_USER = (
     "paperless_unknown_user: the document archive does not admit this account; "
     "ask the administration for a role of the archive"
 )
+
+
+class UnknownUserError(ToolError):
+    """The gate does not admit the caller's name: no role of the archive."""
+
+    def __init__(self) -> None:
+        super().__init__(UNKNOWN_USER)
+
+
 # What the permission checks read of an object: no title, name or content.
 PERMISSION_FIELDS = "id,owner,user_can_change"
 # Custom fields read in one page; an archive has a few dozen at most.
@@ -39,7 +48,7 @@ def _raise_if_unknown_user(response: httpx.Response) -> None:
     except ValueError:
         return
     if isinstance(body, dict) and body.get("error") == "paperless_unknown_user":
-        raise ToolError(UNKNOWN_USER)
+        raise UnknownUserError
 
 
 def _handle_response(response: httpx.Response) -> Any:
@@ -344,6 +353,16 @@ async def get_ui_settings(client: httpx.AsyncClient) -> Any:
     permission "UI settings: view"; an account without it gets None here.
     """
     response = await client.get("/api/ui_settings/")
+    _raise_if_unknown_user(response)
+    if response.status_code == 403:
+        return None
+    return _handle_response(response)
+
+
+async def list_page(client: httpx.AsyncClient, path: str, params: dict[str, Any]) -> Any:
+    """One page of the list at ``path`` as the caller sees it, or None when Paperless
+    refuses the list altogether (no view permission for the kind)."""
+    response = await client.get(path, params=params)
     _raise_if_unknown_user(response)
     if response.status_code == 403:
         return None

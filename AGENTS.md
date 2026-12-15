@@ -43,10 +43,14 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/mcp_app/operations.json` | The declared operations (name, version, effect, retry, input/output schema) of catalog entry `paperless.documents` |
 | `src/mcp_app/operations.py` | `DeclaredTool`: reports the declared input schema and checks every call against it |
 | `src/mcp_app/access.py` | `describe_access` / `check_access`: the caller's own rights (ids and rights only) |
+| `src/mcp_app/personal.py` | `PersonalArea`: the personal area of Mein Bereich (settings, summary, export) on its own TLS port (`ME_TLS_DIR`, `ME_PORT`) |
 | `src/paperless/client.py` | `paperless_client()`: ephemeral `httpx.AsyncClient` factory (remote-user and gate header) |
 | `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
 | `src/paperless/api.py` | Typed async wrappers for the Paperless REST API |
 | `src/paperless/retention.py` | `RetentionPolicy`: a document's retention date (custom field, retention table); fails closed |
+| `src/mcp_app/audit.py` | `AuditTrail`: one `papaia.audit/1` row per call, standard error copy, kit outbox (`FileAuditWriter`) and delivery loop |
+| `src/mcp_app/prefs.py` | `PrefsSync`: language and appearance from the preference store into the person's Paperless UI settings (opt-in, `PREFS_URL`) |
+| `kit.lock`, `vendor/papaia-kit/` | The vendored papaia-kit wheel with its SHA-256; a path source of `src/pyproject.toml` |
 
 ---
 

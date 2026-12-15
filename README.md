@@ -32,6 +32,10 @@ no admin credentials, no server-side access filters.
 5. Paperless-ngx enforces its full permission model (ownership, sharing, group rights,
    view vs. edit) on the incoming request.
 6. 403 / 404 responses from Paperless are mapped to a `ToolError`.
+7. Every call writes one `papaia.audit/1` row (see [Audit rows](#audit-rows)).
+8. Optionally, the first call of a person in a session window carries the person's
+   language and appearance from the platform's preference store into the person's
+   Paperless settings (see [Language and appearance](#language-and-appearance-optional)).
 
 Paperless-ngx must be configured with `PAPERLESS_ENABLE_HTTP_REMOTE_USER=true` and
 `PAPERLESS_ENABLE_HTTP_REMOTE_USER_API=true`. The reverse proxy **must** strip the
@@ -57,12 +61,18 @@ src/                       # uv project: the FastMCP server
     api.py                 # typed REST wrappers + error mapping
     retention.py           # retention date of a document (custom field, retention table)
   mcp_app/                 # named `mcp_app` to avoid shadowing the installed `mcp` SDK
-    server.py              # FastMCP instance + Starlette app wiring
+    server.py              # FastMCP instance + Starlette app wiring (lifespan: audit delivery)
+    audit.py               # papaia.audit/1 rows: standard error copy, outbox, delivery
+    prefs.py               # language and appearance from the preference store
     middleware.py          # ASGI auth middleware: validate OIDC, attach claims
     operations.json        # declared operations: names, effects, input schemas
     operations.py          # declared tools: schema check before every call
     access.py              # describe_access / check_access: the caller's own rights
+    personal.py            # the personal area of Mein Bereich (own TLS port)
     tools.py               # MCP tools (read + write + standard operations)
+
+vendor/papaia-kit/         # the papaia-kit release wheel (see kit.lock), a path source of uv
+kit.lock                   # version, commit and SHA-256 of the vendored kit wheel
 
 docker/
   Dockerfile               # multi-stage uv-builder → python:3.12-slim
@@ -78,6 +88,10 @@ tests/
   test_search.py           # filters of search_documents, list_custom_fields
   test_tags.py             # add_tags / remove_tags
   test_retention.py        # retention check of delete_document, retention in get_document_metadata
+  test_audit.py            # one row per call, outcomes, outbox, delivery, start-up
+  test_prefs.py            # preference sync: mapping, window, etag, merge, failures
+  test_personal.py         # personal area: who may call, counts, export, step-up, TLS
+  test_kit_lock.py         # kit.lock, vendor/ and src/uv.lock name the same wheel
 ```
 
 ## Setup
@@ -128,7 +142,21 @@ Important variables:
 | `MCP_HOST` | `0.0.0.0` | Listen address |
 | `MCP_PORT` | `8000` | Listen port |
 | `MCP_PATH` | `/mcp` | MCP endpoint path |
+| `ME_TLS_DIR` | — (unset) | Folder with `tls.crt`, `tls.key` and `generation` of the personal area, see [Personal area](#personal-area); unset: no personal area |
+| `ME_PORT` | `8443` | TLS port of the personal area; must differ from `MCP_PORT` |
 | `LOG_LEVEL` | `INFO` | Logging level |
+| `AUDIT_STDERR` | `true` | Write every audit row to standard error as one JSON line |
+| `AUDIT_URL` | — (unset) | Audit ingest, e.g. `https://papaia-audit:8443/v1/ingest`; unset: standard error only |
+| `AUDIT_CERT_FILE`, `AUDIT_KEY_FILE`, `AUDIT_CA_FILE` | — | Client certificate, its key and the CA of the ingest; required with `AUDIT_URL` |
+| `AUDIT_OUTBOX_FILE` | `/var/lib/paperless-mcp/audit/outbox.sqlite3` | Outbox of rows not yet acknowledged; on a persistent volume |
+| `AUDIT_WRITER` | `mcp-paperless` | `writer` of the rows |
+| `PREFS_URL` | — (unset) | Preference store, e.g. `http://prefs:8080`; unset: no preference sync |
+| `PREFS_TOKEN_ENDPOINT` | — | Token endpoint of the realm, for the token exchange; required with `PREFS_URL` |
+| `PREFS_CLIENT_ID` | `mcp-paperless` | Client that exchanges the person's token |
+| `PREFS_CLIENT_KEY_FILE`, `PREFS_CLIENT_KEY_ID` | — | Private key (RSA or P-256, PEM) and its `kid` for `private_key_jwt` |
+| `PREFS_CLIENT_SECRET_FILE` | — | Client secret instead of the key (fallback); exactly one of key and secret |
+| `PREFS_SESSION_WINDOW` | `900` | Seconds between two syncs of one person |
+| `PREFS_HTTP_TIMEOUT` | `5` | Timeout of the exchange and of the preference store, in seconds |
 
 ### Run
 
@@ -319,6 +347,9 @@ rights and workflows in Paperless where the retention matters.
 as Paperless decides them. They return ids and rights only, never titles, names or
 content. Paperless lists only what the person may see, so a document that does not exist
 and one the person cannot see look the same: absent, or not allowed.
+A person the gate does not admit (no role of the archive) holds no rights: both tools
+answer that (`scopes` empty, every id not allowed) instead of `paperless_unknown_user`,
+so a caller shows "no access" rather than an error.
 
 | Tool | Answer |
 |---|---|
@@ -346,11 +377,139 @@ would allow.
 |---|---|
 | `invalid_input: <field>: <rule>` | The arguments do not fit the declared input schema. |
 | `forbidden`, `not_found` | Paperless refused the request or does not show the object. |
-| `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. |
+| `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. Not for `describe_access` and `check_access`, which answer with no rights. |
 | `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
 | `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
 | `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document`, or an `update_document` that would end a retention earlier, refused, see [Retention](#retention). |
+
+## Audit rows
+
+Every tool call writes exactly one [`papaia.audit/1`](https://github.com/Fidonis/papaia-kit)
+row with `role: server`, `event: operation`, `catalog_id: paperless.documents`, the
+operation and its declared effect (`read`, `write`, `delete`, `check`). Each request of
+the [personal area](#personal-area) with a valid token writes one row as well, with its
+`data_class`.
+
+- `allowed` when Paperless answered; `denied` when the request was refused as given
+  (`invalid_input`, `forbidden`, `not_found`, `paperless_unknown_user`, `unknown_tags`,
+  `retention_active`, `retention_invalid`, `retention_unverifiable`, any other 4xx of
+  Paperless except 408 and 429); `error` when the call failed (Paperless unreachable or
+  5xx, `paperless_gate_secret_unavailable`, `paperless_gate_refused`, a cancelled call).
+- The identity of the token: `sub`, `azp`, `aud`, `identity_kind` (`person` with a
+  session id `sid`, else `service` with `service_account`), and the token times
+  `token_iat`, `token_auth_time`, `token_remaining_s`. A `sub` the format cannot hold
+  is written as a `sha256:` pseudonym.
+- `object_ref` `{type: document, id}` for operations on one document, `correlation_id`
+  (the caller's `X-Papaia-Correlation-Id` when valid, else a new one, which is also
+  passed on to Paperless) and `detail.duration_ms`.
+- Never a token, a title, a note, a search text, a file name or document content.
+
+Each row is validated against the kit's schema and then written
+
+- to **standard error** as one JSON line (`AUDIT_STDERR=true`, the default), and
+- with `AUDIT_URL` set, to the **outbox** of the kit's `FileAuditWriter`, a SQLite file
+  (`AUDIT_OUTBOX_FILE`) on a persistent volume. One delivery loop sends the rows in
+  order to the ingest over mutual TLS with the source's client certificate and deletes
+  a row only after the ingest acknowledged it; while the ingest is unreachable the
+  outbox grows and the server keeps working.
+
+An audit failure is logged and never replaces the answer of the call. With `AUDIT_URL`
+set, an unusable certificate, key, CA or outbox stops the start. The outbox directory is
+created with mode 0700 (its parent must exist; the image provides
+`/var/lib/paperless-mcp`), the file with 0600. Never delete rows from the outbox by hand:
+the ingest refuses the gap.
+
+## Personal area
+
+Mein Bereich (papaia's `me-web`) shows what the archive keeps about the signed-in
+person. While `ME_TLS_DIR` is set, the server answers it on a second port (`ME_PORT`,
+default 8443) over TLS, as the personal-area contract version 1 describes:
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/me/settings` | the settings groups: none |
+| `GET /api/v1/me/data/summary` | per category the number of the person's objects, no content |
+| `GET /api/v1/me/data/export` | the objects as one JSON object (`paperless.me-export/1`), built on every call and never stored; needs a sign-in at most 300 s old |
+
+The categories are the documents, tags, correspondents, document types and storage
+paths the person owns in Paperless, and the notes the person wrote on documents the
+person can see. Data classes follow the add-on's declaration: documents and notes
+`professional_secret`, correspondents `partner_contact`, tags, document types and
+storage paths `internal`.
+
+- **Summary.** Counts only, answered within 1.8 s (Mein Bereich waits 2 s). Documents
+  are counted by Paperless (`owner__id`). Tags, correspondents, document types and
+  storage paths have no owner filter in Paperless: their visible list is read page by
+  page (`fields=id,owner`) and counted here, up to 5000 visible objects per kind.
+  Paperless has no list of notes: documents are read with their notes, the most notes
+  first, until the first document without notes, at most 2000 documents. A category
+  that is not counted in time, exceeds these limits or that Paperless refuses the
+  person is left out and logged.
+- **Export.** Metadata only, never a file or its text (`content` is never asked for),
+  never the permissions of an object: per document `id`, `title`, `created`, `added`,
+  `modified`, `correspondent`, `document_type`, `storage_path`, `tags`,
+  `archive_serial_number`, `original_file_name`, `mime_type`, `page_count`,
+  `custom_fields`; per note `id`, `document`, `note`, `created`; per tag, correspondent,
+  document type and storage path its name and matching settings. At most 1000 objects
+  per category and 200 notes, 8 MiB and 8 s in all; a category cut short says
+  `truncated: true`, one Paperless refuses says `access: false`.
+- **No erasure route.** Archived documents are business records kept under the
+  operator's retention rule.
+
+Every request passes the same checks as a tool call (token signature, expiry, issuer,
+audience `mcp-paperless`, `preferred_username`); then only a person (a token with a
+session id; service accounts are refused) and only the client `papaia-me` are
+admitted. Paperless is read as that person through the gate, as the tools do: the gate
+admits only holders of a role of the archive (otherwise `403 forbidden`), and
+Paperless' own rights decide every object. The person's account id comes from
+`/api/ui_settings/`, which needs the permission "UI settings: view" (the Paperless web
+interface needs it too); without it the summary and the export answer
+`502 unreachable` (audit code `paperless_account_unknown`), never an empty list.
+
+Every request with a valid token writes one audit row (operations `me_settings`,
+`me_data_summary`, `me_data_export`, effect `read`, `data_class` `internal`, for the
+export `professional_secret`). Answers carry `Cache-Control: no-store`; refusals are
+`application/problem+json` with `status` and `code`: `401 unauthorized`,
+`403 forbidden`, `403 step_up_required` with `max_age`, `404 unknown_operation`,
+`405 not_allowed_now`, `502 unreachable`.
+
+`ME_TLS_DIR` is the folder the papaia platform PKI fills for the service (`tls.crt`,
+`tls.key`, `generation`), mounted read-only. The server waits for the certificate at
+start, and a changed `generation` serves the renewed certificate to new connections
+without a restart.
+
+## Language and appearance (optional)
+
+Paperless keeps its own UI settings per user. With `PREFS_URL` set, the server carries a
+person's language and appearance from the platform's preference store into the person's
+own Paperless settings:
+
+1. On the first call of a person within `PREFS_SESSION_WINDOW`, the person's token is
+   exchanged for the audience `papaia-prefs` (RFC 8693, through the kit's exchange
+   client, which declares `papaia-prefs` as the one downstream audience of this server).
+2. `GET /api/v1/preferences/me` returns `locale`, `appearance` and an `etag`. An etag
+   already applied for the person ends the sync.
+3. The person's `/api/ui_settings/` is read, the two values are merged in, and the whole
+   object is written back as that person, so every other setting (saved views,
+   dashboard) stays. Nothing is written when Paperless already shows the chosen values.
+
+| Preference | Paperless setting |
+|---|---|
+| `locale: de` / `en` | `language: de-de` / `en-us` |
+| `locale: browser` | language left as it is |
+| `appearance: light` / `dark` | `dark_mode.use_system: false`, `dark_mode.enabled: false` / `true` |
+| `appearance: system` | `dark_mode.use_system: true` |
+
+The sync runs beside the call: it never delays or fails a tool call, runs at most once
+per person at a time, skips service accounts (no `sid`), and logs fixed reasons only.
+Paperless applies the language at the next page load.
+
+The exchange needs a client that the realm and the kit's naming register allow to
+exchange tokens. papaia-kit 0.3.1 registers `mcp-paperless` as a bearer-only client
+without token exchange, so with `PREFS_URL` set and `PREFS_CLIENT_ID=mcp-paperless` the
+server refuses to start with the kit's reason. Leave `PREFS_URL` unset until the
+platform allows the exchange.
 
 ## Security
 
@@ -400,7 +559,8 @@ PAPERLESS_GATE_SECRET_FILE=/run/papaia/secrets/paperless-gate/secret
   answers `paperless_gate_secret_unavailable` until the file is there.
 - The secret never appears in a log line, an error or a tool answer.
 - The caller's `X-Papaia-Correlation-Id` (letters, digits and `-`, at most 64) is passed
-  on to Paperless, so the gate's audit rows carry it.
+  on to Paperless, so the gate's audit rows carry it; a missing or invalid one is
+  replaced by a new id.
 
 Leave the variable unset when Paperless is reached directly or through your own proxy
 (for example with the add-on `paperless-connect`): no gate header is sent, and the server
@@ -415,6 +575,8 @@ works on the bearer token alone as before.
   to Paperless, which can carry a search text, are logged only with `LOG_LEVEL=DEBUG`.
 - The server holds no Paperless admin credentials. A missing or invalid OIDC token
   results in a 401 before any Paperless call is made.
+- The verified token is kept for the duration of the request only, for the token
+  exchange of the preference sync; it is never logged or written to an audit row.
 
 ## Keycloak setup
 
