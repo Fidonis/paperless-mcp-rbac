@@ -341,6 +341,9 @@ async def test_a_period_beyond_the_calendar_refuses(mcp_client, tmp_path: Path) 
         ('document_types:\n  3: "10"\n', "malformed (the period of document type 3 is not a whole number of years from 1 to 200)"),
         ("document_types:\n  3: true\n", "malformed (the period of document type 3 is not a whole number of years from 1 to 200)"),
         ("document_types: [unclosed\n", "malformed (not YAML)"),
+        (f"document_types:\n  {'9' * 5000}: 10\n", "malformed (not YAML)"),
+        ("document_types:\n  3: 2026-13-45\n", "malformed (not YAML)"),
+        ("document_types: " + "[" * 5000, "malformed (not YAML)"),
     ],
 )
 def test_a_malformed_table_is_refused(tmp_path: Path, content: str, reason: str) -> None:

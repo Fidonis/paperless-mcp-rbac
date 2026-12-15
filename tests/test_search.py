@@ -108,6 +108,7 @@ async def test_added_after_is_an_exclusive_bound_on_the_exact_instant(mcp_client
         ({"added_after": "yesterday"}, "invalid_input: added_after: pattern"),
         ({"added_after": "2026-02-30T08:30:00Z"}, "invalid_input: added_after: format"),
         ({"added_before": "2026-12-01T25:00:00Z"}, "invalid_input: added_before: format"),
+        ({"added_after": "0001-01-01T00:00:00+14:00"}, "invalid_input: added_after: format"),
         (
             {"added_after": "2026-12-02T00:00:00Z", "added_before": "2026-12-01T00:00:00Z"},
             "invalid_input: added_before: range",
