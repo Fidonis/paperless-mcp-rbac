@@ -334,6 +334,23 @@ async def test_summary_keeps_within_the_deadline(
     assert "documents" in ids
 
 
+def test_a_slow_category_meets_the_deadline_before_the_request_timeout() -> None:
+    assert personal.SUMMARY_REQUEST_TIMEOUT > personal.SUMMARY_DEADLINE
+
+
+async def test_summary_bounds_the_account_lookup_as_well(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(personal, "SUMMARY_DEADLINE", 0.2)
+    harness.paperless.delay["/api/ui_settings/"] = 1.0
+    started = time.monotonic()
+    answer = await get(harness, personal.SUMMARY_PATH)
+    assert time.monotonic() - started < 0.8
+    assert (answer.status_code, answer.json()["code"]) == (502, "unreachable")
+    rows = harness.rows("me_data_summary")
+    assert [(r["result"], r["error_code"]) for r in rows] == [("error", "paperless_timeout")]
+
+
 @pytest.mark.parametrize("path", [personal.SUMMARY_PATH, personal.EXPORT_PATH])
 async def test_without_the_account_id_nothing_passes_for_nothing_kept(
     harness: Harness, path: str

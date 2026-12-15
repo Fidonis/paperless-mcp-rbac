@@ -84,7 +84,9 @@ STEP_UP_MAX_AGE = 300
 CLOCK_LEEWAY = 30
 # Mein Bereich waits 2 s for a module and 10 s for an export.
 SUMMARY_DEADLINE = 1.8
-SUMMARY_REQUEST_TIMEOUT = 1.5
+# Longer than the deadline: a slow category is left out at the deadline, while a
+# request timeout before it would fail the whole summary.
+SUMMARY_REQUEST_TIMEOUT = 2.5
 EXPORT_DEADLINE = 8.0
 EXPORT_REQUEST_TIMEOUT = 5.0
 # Documents per page of the export.
@@ -391,7 +393,7 @@ async def summary(
     client: httpx.AsyncClient, clock: Callable[[], float] = time.monotonic
 ) -> dict[str, Any]:
     deadline = clock() + SUMMARY_DEADLINE
-    uid = await _user_id(client)
+    uid = await _within(deadline, clock, _user_id(client))
     categories: list[dict[str, Any]] = []
 
     def late() -> bool:
@@ -488,7 +490,7 @@ async def export(
 
 
 async def _within(deadline: float, clock: Callable[[], float], call: Awaitable[Any]) -> Any:
-    """One Paperless read, cut off at the export's deadline."""
+    """One Paperless read, cut off at the deadline."""
     return await asyncio.wait_for(call, timeout=max(0.05, deadline - clock()))
 
 
