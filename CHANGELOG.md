@@ -12,7 +12,7 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
-## [0.3.0] - 2026-12-15
+## [0.3.0] - 2026-12-16
 
 ### Added
 - Retention guard (#43): `delete_document` refuses while a document's retention
