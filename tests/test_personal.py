@@ -169,15 +169,17 @@ class Harness:
 
 @pytest.fixture
 async def harness(
-    monkeypatch: pytest.MonkeyPatch, secret_file: Path
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, secret_file: Path
 ) -> AsyncIterator[Harness]:
+    """The personal area; ``indirect`` parameters are settings on top."""
     validate = AsyncMock(return_value=claims())
     monkeypatch.setattr(OIDCValidator, "validate", validate)
     outbox, stream = MemoryOutbox(), io.StringIO()
     trail = AuditTrail(
         writer="mcp-paperless", catalog_id=catalog_id(), outbox=outbox, stream=stream
     )
-    app = create_app(make_settings(secret_file), audit=trail)
+    overrides: dict[str, Any] = getattr(request, "param", {})
+    app = create_app(make_settings(secret_file, **overrides), audit=trail)
     fake = FakePaperless()
     with respx.mock(base_url=PAPERLESS, assert_all_called=False) as router:
         router.route(method="GET", path__startswith="/api/").mock(side_effect=fake)
@@ -229,6 +231,19 @@ async def test_only_a_person_through_papaia_me(
     rows = harness.rows("me_data_summary")
     assert [(r["result"], r["error_code"]) for r in rows] == [("denied", code)]
     assert harness.paperless.requests == []
+
+
+@pytest.mark.parametrize(
+    "harness", [{"oidc_required_roles": "paperless-user,paperless-admin"}], indirect=True
+)
+async def test_the_role_check_of_the_tools_does_not_apply_here(harness: Harness) -> None:
+    """A token without any role is answered as without the setting; the gate decides."""
+    assert claims().roles == frozenset()
+    summary = await get(harness, personal.SUMMARY_PATH)
+    export = await get(harness, personal.EXPORT_PATH)
+    assert (summary.status_code, export.status_code) == (200, 200)
+    assert summary.json()["categories"] and export.json()
+    assert [r["result"] for r in harness.outbox.rows] == ["allowed", "allowed"]
 
 
 async def test_a_token_the_validator_refuses(harness: Harness) -> None:
