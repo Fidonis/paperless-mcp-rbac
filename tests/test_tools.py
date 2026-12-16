@@ -2,6 +2,7 @@
 and the 15 tools of 0.1 with their parameters kept; error mapping through the server."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ import respx
 from conftest import PAPERLESS, error_text, make_settings
 
 from mcp_app.operations import OPERATIONS, load_operations
+from paperless import api
 
 DECLARATION = Path(__file__).resolve().parent.parent / "src" / "mcp_app" / "operations.json"
 
@@ -239,15 +241,124 @@ async def test_get_notes_answers_an_object(mcp_client) -> None:
     assert result["structuredContent"] == {"id": 3, "notes": [{"id": 1, "note": "checked"}]}
 
 
+OLD_NOTE = {"id": 1, "note": "old"}
+NEW_NOTE = {"id": 2, "note": "new"}
+NOTES_URL = f"{PAPERLESS}/api/documents/3/notes/"
+
+
+@pytest.mark.parametrize(
+    "answered",
+    [
+        pytest.param([NEW_NOTE, OLD_NOTE], id="3.5-lists-the-new-note"),
+        pytest.param([OLD_NOTE], id="3.6-lists-the-notes-from-before"),
+        pytest.param([], id="3.6-first-note-of-the-document"),
+    ],
+)
 @respx.mock
-async def test_add_note_answers_an_object(mcp_client) -> None:
-    route = respx.post(f"{PAPERLESS}/api/documents/3/notes/").mock(
-        return_value=httpx.Response(200, json=[{"id": 2, "note": "new"}])
+async def test_add_note_lists_the_new_note_with_every_paperless(
+    mcp_client, answered: list[dict[str, Any]]
+) -> None:
+    post = respx.post(NOTES_URL).mock(return_value=httpx.Response(200, json=answered))
+    read = respx.get(NOTES_URL).mock(
+        return_value=httpx.Response(200, json=[NEW_NOTE, OLD_NOTE])
     )
     async with mcp_client(make_settings(None)) as mcp:
         result = await mcp.call("add_note", {"id": 3, "note": "new"})
-    assert result["structuredContent"] == {"id": 3, "notes": [{"id": 2, "note": "new"}]}
-    assert json.loads(route.calls.last.request.content) == {"note": "new"}
+    assert result["structuredContent"] == {"id": 3, "notes": [NEW_NOTE, OLD_NOTE]}
+    assert post.call_count == read.call_count == 1
+    assert json.loads(post.calls.last.request.content) == {"note": "new"}
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(httpx.Response(500), id="paperless-fails"),
+        pytest.param(httpx.Response(403, json={"detail": "no"}), id="forbidden"),
+        pytest.param(httpx.Response(200, json={"error": "see the log"}), id="error-with-200"),
+        pytest.param(httpx.Response(200, content=b"<html>"), id="no-json"),
+        pytest.param(httpx.ConnectError("gone"), id="unreachable"),
+        pytest.param(httpx.ReadTimeout("slow"), id="timeout"),
+    ],
+)
+@respx.mock
+async def test_a_stored_note_is_never_an_error_when_the_list_cannot_be_read(
+    mcp_client, read: Any
+) -> None:
+    post = respx.post(NOTES_URL).mock(return_value=httpx.Response(200, json=[OLD_NOTE]))
+    route = respx.get(NOTES_URL)
+    if isinstance(read, Exception):
+        route.mock(side_effect=read)
+    else:
+        route.mock(return_value=read)
+    async with mcp_client(make_settings(None)) as mcp:
+        result = await mcp.call("add_note", {"id": 3, "note": "new"})
+    assert result.get("isError") is not True
+    answer = result["structuredContent"]
+    assert answer["stored"] is True and "Do not add the note again" in answer["message"]
+    assert answer["id"] == 3 and answer["notes"] == [OLD_NOTE]
+    assert post.call_count == 1
+
+
+@respx.mock
+async def test_a_slow_read_after_a_stored_note_is_cut_short(
+    mcp_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        raise AssertionError("not cut short")
+
+    monkeypatch.setattr(api, "NOTES_READ_TIMEOUT", 0.05)
+    respx.post(NOTES_URL).mock(return_value=httpx.Response(200, json=[]))
+    respx.get(NOTES_URL).mock(side_effect=slow)
+    async with mcp_client(make_settings(None)) as mcp:
+        result = await mcp.call("add_note", {"id": 3, "note": "new"})
+    assert result["structuredContent"]["stored"] is True
+
+
+@pytest.mark.parametrize(
+    "answered",
+    [
+        # What Paperless sends when saving fails, also after the note was written.
+        pytest.param(httpx.Response(200, json={"error": "Error saving note"}), id="error-with-200"),
+        pytest.param(httpx.Response(200, content=b"<html>"), id="no-json"),
+        pytest.param(httpx.Response(500), id="server-error"),
+        pytest.param(httpx.Response(504), id="gate-gave-up"),
+        pytest.param(httpx.ReadTimeout("slow"), id="no-answer-in-time"),
+        pytest.param(httpx.RemoteProtocolError("gone"), id="connection-broken"),
+    ],
+)
+@respx.mock
+async def test_an_unconfirmed_note_says_so_and_never_asks_to_retry(
+    mcp_client, answered: Any
+) -> None:
+    route = respx.post(NOTES_URL)
+    if isinstance(answered, Exception):
+        route.mock(side_effect=answered)
+    else:
+        route.mock(return_value=answered)
+    read = respx.get(NOTES_URL).mock(return_value=httpx.Response(200, json=[]))
+    async with mcp_client(make_settings(None)) as mcp:
+        text = error_text(await mcp.call("add_note", {"id": 3, "note": "new"}))
+    assert text.startswith("note_unconfirmed:") and "get_notes" in text
+    assert not read.called
+
+
+@respx.mock
+async def test_a_note_that_never_reached_paperless_is_not_called_unconfirmed(mcp_client) -> None:
+    respx.post(NOTES_URL).mock(side_effect=httpx.ConnectError("refused"))
+    async with mcp_client(make_settings(None)) as mcp:
+        text = error_text(await mcp.call("add_note", {"id": 3, "note": "new"}))
+    assert "note_unconfirmed" not in text
+
+
+@pytest.mark.parametrize(("status", "text"), [(403, "forbidden"), (404, "not_found")])
+@respx.mock
+async def test_a_refused_note_stays_an_error(mcp_client, status: int, text: str) -> None:
+    respx.post(NOTES_URL).mock(return_value=httpx.Response(status, json={"detail": "no"}))
+    read = respx.get(NOTES_URL).mock(return_value=httpx.Response(200, json=[]))
+    async with mcp_client(make_settings(None)) as mcp:
+        assert error_text(await mcp.call("add_note", {"id": 3, "note": "new"})) == text
+    assert not read.called
 
 
 @respx.mock

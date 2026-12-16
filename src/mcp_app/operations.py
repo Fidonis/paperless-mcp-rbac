@@ -111,7 +111,9 @@ _DENIED_CODES = frozenset(
         "retention_unverifiable",
     }
 )
-_ERROR_CODES = frozenset({"paperless_gate_secret_unavailable", "paperless_gate_refused"})
+_ERROR_CODES = frozenset(
+    {"paperless_gate_secret_unavailable", "paperless_gate_refused", "note_unconfirmed"}
+)
 
 
 def outcome_of(exc: BaseException | None) -> tuple[str, str | None]:

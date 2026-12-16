@@ -8,13 +8,17 @@ does not admit the user name is mapped to ``paperless_unknown_user``.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 from fastmcp.exceptions import ToolError
+
+logger = logging.getLogger(__name__)
 
 UNKNOWN_USER = (
     "paperless_unknown_user: the document archive does not admit this account; "
@@ -28,6 +32,17 @@ class UnknownUserError(ToolError):
     def __init__(self) -> None:
         super().__init__(UNKNOWN_USER)
 
+
+# The note may be stored or not: a caller that just repeats the call may store it twice.
+NOTE_UNCONFIRMED = (
+    "note_unconfirmed: Paperless did not confirm the note, so it may be stored or not; "
+    "read the notes with get_notes before adding it again"
+)
+# Failures before the request reaches Paperless: nothing is stored.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+# The read after a stored note is a convenience: a slow one must not turn the answer of
+# a write that succeeded into the caller's timeout.
+NOTES_READ_TIMEOUT = 5.0
 
 # What the permission checks read of an object: no title, name or content.
 PERMISSION_FIELDS = "id,owner,user_can_change"
@@ -320,9 +335,54 @@ async def delete_document(client: httpx.AsyncClient, doc_id: int) -> Any:
     return {"deleted": True}
 
 
-async def add_note(client: httpx.AsyncClient, doc_id: int, note: str) -> Any:
-    response = await client.post(f"/api/documents/{doc_id}/notes/", json={"note": note})
-    return _handle_response(response)
+async def add_note(client: httpx.AsyncClient, doc_id: int, note: str) -> list[Any]:
+    """Store the note and return the list Paperless answers with.
+
+    Since Paperless-ngx 3.6 that is the document's notes from before the write, without
+    the new one: read them with :func:`read_stored_notes`. Raises ``note_unconfirmed``
+    when nothing tells whether the note is stored: Paperless answers 200 with
+    ``{"error": ...}`` for a failure while saving, which can come after the note was
+    written, and a 5xx, a broken connection or a missing answer says nothing either.
+    """
+    try:
+        response = await client.post(f"/api/documents/{doc_id}/notes/", json={"note": note})
+    except _NOT_SENT:
+        raise
+    except httpx.TransportError as exc:
+        raise _note_unconfirmed(type(exc).__name__) from None
+    if response.is_server_error:
+        raise _note_unconfirmed(f"status {response.status_code}")
+    try:
+        answer = _handle_response(response)
+    except ValueError:
+        raise _note_unconfirmed("no JSON") from None
+    if not isinstance(answer, list):
+        raise _note_unconfirmed("no list")
+    return answer
+
+
+def _note_unconfirmed(reason: str) -> ToolError:
+    logger.warning("a note is not confirmed (%s)", reason)
+    return ToolError(NOTE_UNCONFIRMED)
+
+
+async def read_stored_notes(client: httpx.AsyncClient, doc_id: int) -> list[Any] | None:
+    """The document's notes after a successful write, or None when they cannot be read.
+
+    Never raises for a failed read: the note is stored, and an error would invite the
+    caller to store it again.
+    """
+    try:
+        async with asyncio.timeout(NOTES_READ_TIMEOUT):
+            notes = await get_notes(client, doc_id)
+    except Exception as exc:
+        logger.warning("notes not read after a stored note (%s)", type(exc).__name__)
+        return None
+    if not isinstance(notes, list):
+        # Paperless answers 200 with {"error": ...} when it cannot list the notes.
+        logger.warning("notes not read after a stored note (no list)")
+        return None
+    return notes
 
 
 async def create_tag(
