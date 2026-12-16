@@ -12,6 +12,29 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+## [0.3.1] - 2026-12-16
+
+### Added
+- Role check of the tools (#59), opt-in with `OIDC_REQUIRED_ROLES` (realm roles,
+  comma-separated): a tool call of a person whose token carries none of the
+  roles is refused before anything reaches Paperless, with the new error
+  `role_missing`, the platform's error envelope in `_meta.error` and one audit
+  row. Service accounts pass, the gate decides on them. Empty, the default,
+  checks nothing; keep it empty with an identity provider that does not issue
+  these roles.
+- The personal area lists the OCR templates a person owns (#58), in the summary
+  and the export. They exist since Paperless-ngx 3.6; with an older release the
+  category is left out.
+
+### Fixed
+- `add_note` lists the new note with Paperless-ngx 3.6 (#60), which answers the
+  write with the notes from before. The server reads the notes again; when only
+  that fails, the answer says that the note is stored (`stored: true`) instead
+  of an error.
+- `add_note` no longer reports success when Paperless answers that saving
+  failed. The new error `note_unconfirmed` says that the note may be stored or
+  not, also after a 5xx or a missing answer, and points at `get_notes`.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
@@ -135,7 +158,8 @@ based on merged pull requests; this file mirrors the published releases.
 - An OIDC discovery document whose `issuer` is `null` (or not a non-empty
   string) is refused; before, `null` turned the issuer check of the token off.
 
-[Unreleased]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Fidonis/paperless-mcp-rbac/compare/v0.2.0...v0.2.1
