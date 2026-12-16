@@ -453,16 +453,17 @@ default 8443) over TLS, as the personal-area contract version 1 describes:
 | `GET /api/v1/me/data/summary` | per category the number of the person's objects, no content |
 | `GET /api/v1/me/data/export` | the objects as one JSON object (`paperless.me-export/1`), built on every call and never stored; needs a sign-in at most 300 s old |
 
-The categories are the documents, tags, correspondents, document types and storage
-paths the person owns in Paperless, and the notes the person wrote on documents the
-person can see. Data classes follow the add-on's declaration: documents and notes
-`professional_secret`, correspondents `partner_contact`, tags, document types and
-storage paths `internal`.
+The categories are the documents, tags, correspondents, document types, storage paths
+and OCR templates the person owns in Paperless, and the notes the person wrote on
+documents the person can see. Data classes follow the add-on's declaration: documents and
+notes `professional_secret`, correspondents `partner_contact`, tags, document types,
+storage paths and OCR templates `internal`. OCR templates exist since Paperless-ngx 3.6;
+with an older release the summary and the export leave the category out.
 
 - **Summary.** Counts only, answered within 1.8 s (Mein Bereich waits 2 s). Documents
-  are counted by Paperless (`owner__id`). Tags, correspondents, document types and
-  storage paths have no owner filter in Paperless: their visible list is read page by
-  page (`fields=id,owner`) and counted here, up to 5000 visible objects per kind.
+  are counted by Paperless (`owner__id`). Tags, correspondents, document types, storage
+  paths and OCR templates have no owner filter in Paperless: their visible list is read
+  page by page (`fields=id,owner`) and counted here, up to 5000 visible objects per kind.
   Paperless has no list of notes: documents are read with their notes, the most notes
   first, until the first document without notes, at most 2000 documents. A category
   that is not counted in time, exceeds these limits or that Paperless refuses the

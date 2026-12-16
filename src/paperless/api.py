@@ -419,14 +419,36 @@ async def get_ui_settings(client: httpx.AsyncClient) -> Any:
     return _handle_response(response)
 
 
-async def list_page(client: httpx.AsyncClient, path: str, params: dict[str, Any]) -> Any:
+class NotOfferedError(Exception):
+    """This Paperless does not know the list: a release from before the kind existed."""
+
+
+async def list_page(
+    client: httpx.AsyncClient, path: str, params: dict[str, Any], *, may_be_absent: bool = False
+) -> Any:
     """One page of the list at ``path`` as the caller sees it, or None when Paperless
-    refuses the list altogether (no view permission for the kind)."""
+    refuses the list altogether (no view permission for the kind).
+
+    ``may_be_absent`` marks a kind only newer releases have: :class:`NotOfferedError`
+    when this Paperless does not know the path. It answers an unknown path with its web
+    interface (a redirect to the sign-in or a page), not with 404.
+    """
     response = await client.get(path, params=params)
     _raise_if_unknown_user(response)
     if response.status_code == 403:
         return None
+    if may_be_absent and (
+        response.status_code == 404
+        or response.is_redirect
+        or (response.is_success and not _is_json(response))
+    ):
+        raise NotOfferedError
     return _handle_response(response)
+
+
+def _is_json(response: httpx.Response) -> bool:
+    content_type: str = response.headers.get("content-type", "")
+    return content_type.split(";")[0].strip().lower() == "application/json"
 
 
 async def list_permission_rows(
