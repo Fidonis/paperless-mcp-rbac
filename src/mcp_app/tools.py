@@ -35,6 +35,11 @@ from .prefs import PaperlessFactory, PrefsSync
 
 logger = logging.getLogger(__name__)
 
+NOTE_STORED = (
+    "The note is stored, but the notes could not be read again, so this list may lack it. "
+    "Do not add the note again; get_notes lists it."
+)
+
 
 def _clamp_page_size(page_size: int) -> int:
     return min(max(page_size, 1), 100)
@@ -421,11 +426,18 @@ def register_tools(
             return await api.delete_document(c, id)  # type: ignore[no-any-return]
 
     async def add_note(id: int, note: str) -> dict[str, Any]:
-        """Add a note to a document."""
+        """Add a note to a document and list the document's notes, the new one included.
+
+        ``stored: true`` with a ``message`` means that the note is stored but the list
+        could not be read again and may lack it; do not add the note again. The error
+        ``note_unconfirmed`` means that it may be stored or not: check ``get_notes``.
+        """
         async with client() as c:
-            notes = await api.add_note(c, id, note)
-        # Paperless answers with the document's notes as a list.
-        return notes if isinstance(notes, dict) else {"id": id, "notes": notes}
+            answered = await api.add_note(c, id, note)
+            notes = await api.read_stored_notes(c, id)
+        if notes is not None:
+            return {"id": id, "notes": notes}
+        return {"id": id, "notes": answered, "stored": True, "message": NOTE_STORED}
 
     async def create_tag(name: str, color: str | None = None) -> dict[str, Any]:
         """Create a new tag. ``color`` is a hex color string (e.g. ``#ff0000``)."""

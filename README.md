@@ -252,7 +252,11 @@ a `ToolError` with the Paperless status code.
 period runs, see [Retention](#retention).
 
 `upload_document` returns `{task_id}` (Paperless consumes the file in the background);
-`add_note` returns `{id, notes}`.
+`add_note` returns `{id, notes}`, with the notes read again after the new one was stored
+(Paperless-ngx 3.6 answers the write itself with the notes from before). When only that
+read fails, the answer is no error: it adds `stored: true` and a `message` saying that the
+note is stored and must not be added again, and `notes` may lack it. `note_unconfirmed`
+means that Paperless did not tell whether it stored the note.
 
 `update_document` with `tags` replaces the document's **whole** tag list. To change
 single tags, use `add_tags` and `remove_tags`: `tags` is a list of 1 to 100 distinct tag
@@ -381,6 +385,7 @@ would allow.
 | `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. Not for `describe_access` and `check_access`, which answer with no rights. |
 | `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
+| `note_unconfirmed: …` | `add_note`: Paperless reported a failure while saving (also any 5xx) or its answer did not arrive; the note may be stored or not. Read `get_notes` before adding it again. |
 | `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
 | `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document`, or an `update_document` that would end a retention earlier, refused, see [Retention](#retention). |
 
@@ -396,7 +401,8 @@ the [personal area](#personal-area) with a valid token writes one row as well, w
   (`invalid_input`, `forbidden`, `not_found`, `paperless_unknown_user`, `unknown_tags`,
   `retention_active`, `retention_invalid`, `retention_unverifiable`, any other 4xx of
   Paperless except 408 and 429); `error` when the call failed (Paperless unreachable or
-  5xx, `paperless_gate_secret_unavailable`, `paperless_gate_refused`, a cancelled call).
+  5xx, `paperless_gate_secret_unavailable`, `paperless_gate_refused`, `note_unconfirmed`,
+  a cancelled call).
 - The identity of the token: `sub`, `azp`, `aud`, `identity_kind` (`person` with a
   session id `sid`, else `service` with `service_account`), and the token times
   `token_iat`, `token_auth_time`, `token_remaining_s`. A `sub` the format cannot hold

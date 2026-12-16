@@ -357,6 +357,7 @@ async def test_filtered_search_and_custom_fields_write_read_rows(audited) -> Non
         (ToolError("download exceeds limit of 1 bytes (got 2 bytes)"), ("denied", "too_large")),
         (ToolError("authentication required"), ("denied", "unauthenticated")),
         (ToolError("paperless_gate_refused: rotation"), ("error", "paperless_gate_refused")),
+        (ToolError("note_unconfirmed: may be stored"), ("error", "note_unconfirmed")),
         (ToolError("something else"), ("denied", "refused")),
         (asyncio.CancelledError(), ("error", "cancelled")),
         (RuntimeError("boom"), ("error", "internal")),
