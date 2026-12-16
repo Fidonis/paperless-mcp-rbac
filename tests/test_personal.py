@@ -81,6 +81,7 @@ class FakePaperless:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
         self.status: dict[str, int] = {}
+        self.answers: dict[str, httpx.Response] = {}
         self.delay: dict[str, float] = {}
         self.ui_settings: httpx.Response = httpx.Response(
             200,
@@ -122,6 +123,25 @@ class FakePaperless:
             "correspondents": [{"id": 8, "owner": None, "name": "Dr. Example"}],
             "document_types": [{"id": 3, "owner": ANNA, "name": "Invoice"}],
             "storage_paths": [],
+            "ocr_templates": [
+                {
+                    "id": 11,
+                    "owner": ANNA,
+                    "name": "Invoice head",
+                    "match": "invoice",
+                    "matching_algorithm": 1,
+                    "is_insensitive": True,
+                    "source_width": 1000,
+                    "sample_document": 40,
+                    "enabled": True,
+                    "combine_formats": {"title": "{vendor}"},
+                    "created": "2026-12-01T09:00:00Z",
+                    "updated": "2026-12-02T09:00:00Z",
+                    "zones": [{"id": 1, "name": "vendor", "target": "title", "page": 1}],
+                    "permissions": {"view": {"users": [OTHER]}},
+                },
+                {"id": 12, "owner": OTHER, "name": "hr form", "zones": []},
+            ],
         }
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -130,6 +150,9 @@ class FakePaperless:
         for prefix, seconds in self.delay.items():
             if path.startswith(prefix):
                 await asyncio.sleep(seconds)
+        for prefix, answer in self.answers.items():
+            if path.startswith(prefix):
+                return answer
         for prefix, status in self.status.items():
             if path.startswith(prefix):
                 return httpx.Response(status, json={})
@@ -169,15 +192,17 @@ class Harness:
 
 @pytest.fixture
 async def harness(
-    monkeypatch: pytest.MonkeyPatch, secret_file: Path
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, secret_file: Path
 ) -> AsyncIterator[Harness]:
+    """The personal area; ``indirect`` parameters are settings on top."""
     validate = AsyncMock(return_value=claims())
     monkeypatch.setattr(OIDCValidator, "validate", validate)
     outbox, stream = MemoryOutbox(), io.StringIO()
     trail = AuditTrail(
         writer="mcp-paperless", catalog_id=catalog_id(), outbox=outbox, stream=stream
     )
-    app = create_app(make_settings(secret_file), audit=trail)
+    overrides: dict[str, Any] = getattr(request, "param", {})
+    app = create_app(make_settings(secret_file, **overrides), audit=trail)
     fake = FakePaperless()
     with respx.mock(base_url=PAPERLESS, assert_all_called=False) as router:
         router.route(method="GET", path__startswith="/api/").mock(side_effect=fake)
@@ -231,6 +256,19 @@ async def test_only_a_person_through_papaia_me(
     assert harness.paperless.requests == []
 
 
+@pytest.mark.parametrize(
+    "harness", [{"oidc_required_roles": "paperless-user,paperless-admin"}], indirect=True
+)
+async def test_the_role_check_of_the_tools_does_not_apply_here(harness: Harness) -> None:
+    """A token without any role is answered as without the setting; the gate decides."""
+    assert claims().roles == frozenset()
+    summary = await get(harness, personal.SUMMARY_PATH)
+    export = await get(harness, personal.EXPORT_PATH)
+    assert (summary.status_code, export.status_code) == (200, 200)
+    assert summary.json()["categories"] and export.json()
+    assert [r["result"] for r in harness.outbox.rows] == ["allowed", "allowed"]
+
+
 async def test_a_token_the_validator_refuses(harness: Harness) -> None:
     harness.validate.side_effect = InvalidTokenError("Token audience mismatch")
     answer = await get(harness, personal.SUMMARY_PATH)
@@ -272,6 +310,7 @@ async def test_summary_counts_what_the_person_owns(harness: Harness) -> None:
         "correspondents": 0,
         "document_types": 1,
         "storage_paths": 0,
+        "ocr_templates": 1,
     }
     classes = {c["id"]: c["data_class"] for c in body["categories"]}
     assert classes["documents"] == classes["notes"] == "professional_secret"
@@ -426,6 +465,7 @@ async def test_export_holds_metadata_of_what_the_person_owns(harness: Harness) -
         "correspondents",
         "document_types",
         "storage_paths",
+        "ocr_templates",
     ]
     documents = sections["documents"]
     assert [d["id"] for d in documents["records"]] == [40, 41]
@@ -455,6 +495,22 @@ async def test_export_holds_metadata_of_what_the_person_owns(harness: Harness) -
         }
     ]
     assert sections["correspondents"]["records"] == []
+    assert sections["ocr_templates"]["records"] == [
+        {
+            "id": 11,
+            "name": "Invoice head",
+            "match": "invoice",
+            "matching_algorithm": 1,
+            "is_insensitive": True,
+            "enabled": True,
+            "sample_document": 40,
+            "combine_formats": {"title": "{vendor}"},
+            "created": "2026-12-01T09:00:00Z",
+            "updated": "2026-12-02T09:00:00Z",
+            "zones": [{"id": 1, "name": "vendor", "target": "title", "page": 1}],
+        }
+    ]
+    assert "hr form" not in answer.text
     fields = [q.get("fields", "") for q in harness.paperless.asked("/api/documents/")]
     assert all("content" not in f.split(",") for f in fields)
     rows = harness.rows("me_data_export")
@@ -475,6 +531,48 @@ async def test_export_marks_no_access_and_a_cut_list(
     assert body["categories"]["storage_paths"]["access"] is False
     documents = body["categories"]["documents"]
     assert (len(documents["records"]), documents["count"], documents["truncated"]) == (3, 7, True)
+
+
+# Paperless-ngx before 3.6 serves its web interface for a path it does not know.
+OLDER_PAPERLESS = [
+    pytest.param(
+        httpx.Response(302, headers={"location": "/accounts/login/?next=/api/ocr_templates/"}),
+        id="redirect-to-the-sign-in",
+    ),
+    pytest.param(httpx.Response(200, html="<!doctype html><title>Paperless-ngx</title>"), id="page"),
+    pytest.param(httpx.Response(404, json={"detail": "Not found."}), id="not-found"),
+]
+
+
+@pytest.mark.parametrize("unknown", OLDER_PAPERLESS)
+async def test_a_paperless_without_ocr_templates_answers_without_them(
+    harness: Harness, unknown: httpx.Response
+) -> None:
+    harness.paperless.answers["/api/ocr_templates/"] = unknown
+    summary = await get(harness, personal.SUMMARY_PATH)
+    export = await get(harness, personal.EXPORT_PATH)
+    assert (summary.status_code, export.status_code) == (200, 200)
+    counts = {c["id"]: c["count"] for c in summary.json()["categories"]}
+    assert "ocr_templates" not in counts and counts["documents"] == 2 and counts["tags"] == 1
+    sections = export.json()["categories"]
+    assert "ocr_templates" not in sections and sections["storage_paths"]["access"] is True
+
+
+async def test_ocr_templates_the_person_may_not_view(harness: Harness) -> None:
+    harness.paperless.status["/api/ocr_templates/"] = 403
+    summary = (await get(harness, personal.SUMMARY_PATH)).json()
+    export = (await get(harness, personal.EXPORT_PATH)).json()
+    assert "ocr_templates" not in {c["id"] for c in summary["categories"]}
+    assert export["categories"]["ocr_templates"]["access"] is False
+
+
+@pytest.mark.parametrize("unknown", OLDER_PAPERLESS)
+async def test_the_other_kinds_are_never_left_out_like_that(
+    harness: Harness, unknown: httpx.Response
+) -> None:
+    harness.paperless.answers["/api/tags/"] = unknown
+    answer = await get(harness, personal.SUMMARY_PATH)
+    assert answer.status_code in (500, 502)
 
 
 async def test_export_pages_through_the_documents(harness: Harness) -> None:

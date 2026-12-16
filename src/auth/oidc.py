@@ -223,6 +223,8 @@ def _extract_claims(payload: dict[str, Any]) -> OIDCClaims:
         raise InvalidTokenError("Token missing required 'sub' claim")
     return OIDCClaims(
         sub=sub,
+        roles=_roles(payload),
+        service_account=_is_service_account(payload),
         preferred_username=payload.get("preferred_username"),
         azp=_text_claim(payload, "azp"),
         aud=_single_audience(payload.get("aud")),
@@ -230,6 +232,39 @@ def _extract_claims(payload: dict[str, Any]) -> OIDCClaims:
         iat=_int_claim(payload, "iat"),
         auth_time=_int_claim(payload, "auth_time"),
         exp=_int_claim(payload, "exp"),
+    )
+
+
+def _roles(payload: dict[str, Any]) -> frozenset[str]:
+    """The realm roles of the token; a malformed claim counts as no role.
+
+    The flat claim ``roles`` decides whenever the token has it. Only a token
+    without it is read by Keycloak's own ``realm_access.roles``.
+    """
+    if "roles" in payload:
+        value = payload["roles"]
+    else:
+        realm_access = payload.get("realm_access")
+        value = realm_access.get("roles") if isinstance(realm_access, dict) else None
+    if isinstance(value, str):  # a mapper that is not multivalued
+        value = [value]
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(role for role in value if isinstance(role, str) and role)
+
+
+def _is_service_account(payload: dict[str, Any]) -> bool:
+    """Whether the token is the one of its client's own service account.
+
+    Both marks must hold: no ``sid`` claim at all, and the user name Keycloak gives
+    the service account of exactly the client in ``azp``. A person whose name merely
+    starts like that stays a person.
+    """
+    azp = _text_claim(payload, "azp")
+    return (
+        azp is not None
+        and "sid" not in payload
+        and payload.get("preferred_username") == f"service-account-{azp}"
     )
 
 

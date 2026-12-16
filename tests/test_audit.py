@@ -202,6 +202,8 @@ def test_claims_keep_what_the_row_needs_and_nothing_else() -> None:
     assert claims.model_dump() == {
         "sub": "s1", "preferred_username": "anna", "azp": "librechat", "aud": "mcp-paperless",
         "sid": "sid-1", "iat": 1, "auth_time": 2, "exp": 3,
+        # For the role check of the tools (test_roles.py), never in a row.
+        "roles": frozenset(), "service_account": False,
     }
     several = _extract_claims({"sub": "s1", "aud": ["mcp-paperless", "x"], "iat": True})
     assert several.aud is None and several.iat is None
@@ -357,6 +359,7 @@ async def test_filtered_search_and_custom_fields_write_read_rows(audited) -> Non
         (ToolError("download exceeds limit of 1 bytes (got 2 bytes)"), ("denied", "too_large")),
         (ToolError("authentication required"), ("denied", "unauthenticated")),
         (ToolError("paperless_gate_refused: rotation"), ("error", "paperless_gate_refused")),
+        (ToolError("note_unconfirmed: may be stored"), ("error", "note_unconfirmed")),
         (ToolError("something else"), ("denied", "refused")),
         (asyncio.CancelledError(), ("error", "cancelled")),
         (RuntimeError("boom"), ("error", "internal")),
@@ -376,6 +379,9 @@ async def test_a_cancelled_call_still_writes_its_row() -> None:
         return {}
 
     class Hooks:
+        def refuse(self, operation: Any) -> None:
+            return None
+
         def before(self, operation: Any) -> None:
             pass
 
@@ -385,7 +391,8 @@ async def test_a_cancelled_call_still_writes_its_row() -> None:
 
     tool = declared_tool(list_tags, OPERATIONS["list_tags"], Hooks())
     task = asyncio.create_task(tool.run({}))
-    await started.wait()
+    async with asyncio.timeout(10):
+        await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

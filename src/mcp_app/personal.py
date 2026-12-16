@@ -5,9 +5,9 @@ person. For the archive it calls this server on its own TLS port:
 
 - ``GET /api/v1/me/settings``: the module's settings groups; the archive has none.
 - ``GET /api/v1/me/data/summary``: per category the number of objects the person owns
-  (documents, tags, correspondents, document types, storage paths) and the notes the
-  person wrote. Counts only, never content; answered within 1.8 s, because Mein Bereich
-  waits 2 s. A category that cannot be counted in time is left out.
+  (documents, tags, correspondents, document types, storage paths, OCR templates) and
+  the notes the person wrote. Counts only, never content; answered within 1.8 s, because
+  Mein Bereich waits 2 s. A category that cannot be counted in time is left out.
 - ``GET /api/v1/me/data/export``: those objects as one JSON object
   (``paperless.me-export/1``), metadata only and never a file or its text, built on
   every call and never stored; it needs a sign-in at most 300 s old
@@ -17,7 +17,8 @@ There is no erasure route: archived documents are business records kept under th
 operator's retention rule.
 
 Every request passes the same checks as a tool call: the token (signature, expiry,
-issuer, the audience ``mcp-paperless``) and ``preferred_username``. On top, only a
+issuer, the audience ``mcp-paperless``) and ``preferred_username``, but not the role
+check of ``OIDC_REQUIRED_ROLES``, which is the tools' alone. On top, only a
 person (a token with a session id) and only the client ``papaia-me`` are admitted.
 Paperless is then read as that person through the gate, exactly as the tools do: the
 gate admits only holders of a role of the archive, and Paperless' own rights decide
@@ -94,8 +95,8 @@ PAGE = 200
 EXPORT_LIMIT = 1000
 NOTE_LIMIT = 200
 MAX_EXPORT_BYTES = 8 * 1024 * 1024
-# Tags, correspondents, document types and storage paths have no owner filter in
-# Paperless: their whole visible list is read, page by page, and filtered here. Beyond
+# Tags, correspondents, document types, storage paths and OCR templates have no owner
+# filter in Paperless: their whole visible list is read, page by page, and filtered here. Beyond
 # SCAN_LIMIT visible objects the summary leaves the kind out and the export cuts it.
 SCAN_PAGE = 500
 SCAN_LIMIT = 5000
@@ -132,6 +133,8 @@ class Category:
     # Paperless filters the list by owner (documents); False: the whole visible
     # list is read and filtered here.
     owner_filter: bool = False
+    # Only newer releases of Paperless have the kind; an older one leaves it out.
+    may_be_absent: bool = False
 
 
 _MATCHING = ("match", "matching_algorithm", "is_insensitive")
@@ -222,6 +225,30 @@ OWNED_KINDS: tuple[Category, ...] = (
         "internal",
         RETENTION_ORGANIZING,
     ),
+    # Since Paperless-ngx 3.6.
+    Category(
+        "ocr_templates",
+        "/api/ocr_templates/",
+        {"de": "OCR-Vorlagen", "en": "OCR templates"},
+        {
+            "de": "OCR-Vorlagen, deren Eigentümerin oder Eigentümer Sie sind.",
+            "en": "OCR templates you own.",
+        },
+        (
+            "id",
+            "name",
+            *_MATCHING,
+            "enabled",
+            "sample_document",
+            "combine_formats",
+            "created",
+            "updated",
+            "zones",
+        ),
+        "internal",
+        RETENTION_ORGANIZING,
+        may_be_absent=True,
+    ),
 )
 CATEGORIES: tuple[Category, ...] = (DOCUMENTS, NOTES, *OWNED_KINDS)
 # The export's audit row: the highest class it can hold (documents, notes).
@@ -273,9 +300,12 @@ def _clean(category: Category, row: dict[str, Any]) -> dict[str, Any]:
     return {key: row.get(key) for key in category.select}
 
 
-async def _page(client: httpx.AsyncClient, path: str, params: dict[str, Any]) -> Any:
-    """One page of a list; :class:`NoAccessError` when Paperless refuses the list."""
-    data = await api.list_page(client, path, params)
+async def _page(
+    client: httpx.AsyncClient, path: str, params: dict[str, Any], *, may_be_absent: bool = False
+) -> Any:
+    """One page of a list; :class:`NoAccessError` when Paperless refuses the list,
+    :class:`api.NotOfferedError` when an older Paperless does not have it."""
+    data = await api.list_page(client, path, params, may_be_absent=may_be_absent)
     if data is None:
         raise NoAccessError
     return data
@@ -321,7 +351,10 @@ async def owned_rows(
         if stop():
             return rows, False
         data = await _page(
-            client, category.path, {"page": page, "page_size": SCAN_PAGE, "fields": wanted}
+            client,
+            category.path,
+            {"page": page, "page_size": SCAN_PAGE, "fields": wanted},
+            may_be_absent=category.may_be_absent and page == 1,
         )
         total = _count(data)
         if page == 1 and total is not None and total > SCAN_LIMIT:
@@ -415,6 +448,9 @@ async def summary(
         except NoAccessError:
             logger.info("Personal area: category %s left out (no access)", category.id)
             return None
+        except api.NotOfferedError:
+            logger.info("Personal area: category %s left out (older Paperless)", category.id)
+            return None
         if not complete:
             logger.info("Personal area: category %s left out (count unknown)", category.id)
             return None
@@ -465,6 +501,9 @@ async def export(
         except NoAccessError:
             section.update(access=False, count=0, records=[])
             sections[category.id] = section
+            continue
+        except api.NotOfferedError:
+            logger.info("Personal area: category %s left out (older Paperless)", category.id)
             continue
         kept = []
         for record in records:

@@ -36,13 +36,14 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/config.py` | Pydantic settings — all tunable knobs, read from `.env` |
 | `src/main.py` | Uvicorn entry point |
 | `src/auth/oidc.py` | `OIDCValidator`: JWKS caching, signature/expiry/audience/issuer checks |
-| `src/auth/models.py` | `OIDCClaims` Pydantic model (`sub`, `preferred_username`) |
+| `src/auth/models.py` | `OIDCClaims` Pydantic model (`sub`, `preferred_username`, roles, the claims of the audit row) |
 | `src/mcp_app/middleware.py` | `OIDCAuthMiddleware`: ASGI middleware wiring auth into every request |
 | `src/mcp_app/server.py` | `create_app()`: assembles middleware + FastMCP app |
 | `src/mcp_app/tools.py` | `register_tools()`: the 20 tools, each registered as its declared operation |
 | `src/mcp_app/operations.json` | The declared operations (name, version, effect, retry, input/output schema) of catalog entry `paperless.documents` |
 | `src/mcp_app/operations.py` | `DeclaredTool`: reports the declared input schema and checks every call against it |
 | `src/mcp_app/access.py` | `describe_access` / `check_access`: the caller's own rights (ids and rights only) |
+| `src/mcp_app/roles.py` | `RoleCheck`: refuses a tool call without one of `OIDC_REQUIRED_ROLES` before Paperless is asked |
 | `src/mcp_app/personal.py` | `PersonalArea`: the personal area of Mein Bereich (settings, summary, export) on its own TLS port (`ME_TLS_DIR`, `ME_PORT`) |
 | `src/paperless/client.py` | `paperless_client()`: ephemeral `httpx.AsyncClient` factory (remote-user and gate header) |
 | `src/paperless/gate.py` | `GateSecret`: the gate secret file, read anew for every request |
@@ -220,6 +221,7 @@ See `src/.env.example` for the full list and descriptions.
 | `OIDC_ISSUER_URL` | — | **Required.** OIDC provider base URL (JWKS auto-discovered). |
 | `OIDC_AUDIENCE` | `mcp-paperless` | Must match the token's `aud` claim. |
 | `OIDC_JWKS_CACHE_TTL` | `3600` | Seconds; balances key-rotation speed vs. load. |
+| `OIDC_REQUIRED_ROLES` | — (empty) | Comma-separated realm roles; a person needs one for a tool call. Empty: no role check. |
 | `PAPERLESS_URL` | `http://paperless:8000` | Internal address of the Paperless-ngx instance. |
 | `PAPERLESS_REMOTE_USER_HEADER` | `X-Papaia-Remote-User` | Must be stripped by the reverse proxy. |
 | `PAPERLESS_USERNAME_CLAIM` | `preferred_username` | Token claim forwarded as remote user. |

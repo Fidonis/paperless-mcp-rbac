@@ -25,15 +25,18 @@ no admin credentials, no server-side access filters.
    (signature, expiry, audience, issuer).
 3. `preferred_username` is extracted from the validated claims. A missing or empty claim
    results in a 403.
-4. Each MCP tool checks its arguments against the declared input schema, then opens a
+4. With `OIDC_REQUIRED_ROLES` set, a tool call of a person whose token carries none of
+   these roles is refused before anything reaches Paperless (see
+   [Role check](#role-check-optional)).
+5. Each MCP tool checks its arguments against the declared input schema, then opens a
    short-lived `httpx` client with `X-Papaia-Remote-User: <username>` set on every request
    (and `X-Papaia-Gate: <secret>` when a gate secret is configured, see
    [Gate in front of Paperless](#gate-in-front-of-paperless-optional)).
-5. Paperless-ngx enforces its full permission model (ownership, sharing, group rights,
+6. Paperless-ngx enforces its full permission model (ownership, sharing, group rights,
    view vs. edit) on the incoming request.
-6. 403 / 404 responses from Paperless are mapped to a `ToolError`.
-7. Every call writes one `papaia.audit/1` row (see [Audit rows](#audit-rows)).
-8. Optionally, the first call of a person in a session window carries the person's
+7. 403 / 404 responses from Paperless are mapped to a `ToolError`.
+8. Every call writes one `papaia.audit/1` row (see [Audit rows](#audit-rows)).
+9. Optionally, the first call of a person in a session window carries the person's
    language and appearance from the platform's preference store into the person's
    Paperless settings (see [Language and appearance](#language-and-appearance-optional)).
 
@@ -68,6 +71,7 @@ src/                       # uv project: the FastMCP server
     operations.json        # declared operations: names, effects, input schemas
     operations.py          # declared tools: schema check before every call
     access.py              # describe_access / check_access: the caller's own rights
+    roles.py               # role check of the tools (OIDC_REQUIRED_ROLES)
     personal.py            # the personal area of Mein Bereich (own TLS port)
     tools.py               # MCP tools (read + write + standard operations)
 
@@ -84,6 +88,7 @@ tests/
   test_auth.py             # unit tests: OIDC claims, header construction, error mapping
   test_gate.py             # gate secret: every request, rotation, missing/empty file
   test_access.py           # describe_access / check_access
+  test_roles.py            # role check: persons, service accounts, every tool
   test_tools.py            # declared schemas and versions, kept parameters, error mapping
   test_search.py           # filters of search_documents, list_custom_fields
   test_tags.py             # add_tags / remove_tags
@@ -131,6 +136,7 @@ Important variables:
 | `OIDC_ISSUER_URL` | — | Keycloak realm URL, e.g. `https://kc.example.com/realms/myrealm` |
 | `OIDC_AUDIENCE` | `mcp-paperless` | Expected `aud` claim — must match the Keycloak audience mapper |
 | `OIDC_JWKS_CACHE_TTL` | `3600` | JWKS key cache TTL in seconds |
+| `OIDC_REQUIRED_ROLES` | — (empty) | Realm roles of the archive, comma-separated; a person needs one of them for a tool call, see [Role check](#role-check-optional). Empty: no role check |
 | `PAPERLESS_URL` | `http://paperless:8000` | Paperless-ngx base URL reachable from the server |
 | `PAPERLESS_REMOTE_USER_HEADER` | `X-Papaia-Remote-User` | Wire header name forwarded to Paperless |
 | `PAPERLESS_USERNAME_CLAIM` | `preferred_username` | JWT claim used as the remote-user value |
@@ -252,7 +258,11 @@ a `ToolError` with the Paperless status code.
 period runs, see [Retention](#retention).
 
 `upload_document` returns `{task_id}` (Paperless consumes the file in the background);
-`add_note` returns `{id, notes}`.
+`add_note` returns `{id, notes}`, with the notes read again after the new one was stored
+(Paperless-ngx 3.6 answers the write itself with the notes from before). When only that
+read fails, the answer is no error: it adds `stored: true` and a `message` saying that the
+note is stored and must not be added again, and `notes` may lack it. `note_unconfirmed`
+means that Paperless did not tell whether it stored the note.
 
 `update_document` with `tags` replaces the document's **whole** tag list. To change
 single tags, use `add_tags` and `remove_tags`: `tags` is a list of 1 to 100 distinct tag
@@ -377,10 +387,12 @@ would allow.
 | Message | Meaning |
 |---|---|
 | `invalid_input: <field>: <rule>` | The arguments do not fit the declared input schema. |
+| `role_missing: …` | `OIDC_REQUIRED_ROLES` is set and the person's token carries none of the roles; nothing was run, see [Role check](#role-check-optional). Not for `describe_access` and `check_access`, which answer with no rights. |
 | `forbidden`, `not_found` | Paperless refused the request or does not show the object. |
 | `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. Not for `describe_access` and `check_access`, which answer with no rights. |
 | `paperless_gate_secret_unavailable: …` | `PAPERLESS_GATE_SECRET_FILE` is set, but the file is missing, empty or malformed. |
 | `paperless_gate_refused: …` | The gate did not accept this server's secret (for example a call during a rotation; repeat it). |
+| `note_unconfirmed: …` | `add_note`: Paperless reported a failure while saving (also any 5xx) or its answer did not arrive; the note may be stored or not. Read `get_notes` before adding it again. |
 | `unknown_tags: <ids>` | `add_tags` / `remove_tags` named tags the caller cannot see or that do not exist. |
 | `retention_active: …`, `retention_invalid: …`, `retention_unverifiable: …` | `delete_document`, or an `update_document` that would end a retention earlier, refused, see [Retention](#retention). |
 
@@ -393,10 +405,12 @@ the [personal area](#personal-area) with a valid token writes one row as well, w
 `data_class`.
 
 - `allowed` when Paperless answered; `denied` when the request was refused as given
-  (`invalid_input`, `forbidden`, `not_found`, `paperless_unknown_user`, `unknown_tags`,
+  (`role_missing`, `invalid_input`, `forbidden`, `not_found`, `paperless_unknown_user`,
+  `unknown_tags`,
   `retention_active`, `retention_invalid`, `retention_unverifiable`, any other 4xx of
   Paperless except 408 and 429); `error` when the call failed (Paperless unreachable or
-  5xx, `paperless_gate_secret_unavailable`, `paperless_gate_refused`, a cancelled call).
+  5xx, `paperless_gate_secret_unavailable`, `paperless_gate_refused`, `note_unconfirmed`,
+  a cancelled call).
 - The identity of the token: `sub`, `azp`, `aud`, `identity_kind` (`person` with a
   session id `sid`, else `service` with `service_account`), and the token times
   `token_iat`, `token_auth_time`, `token_remaining_s`. A `sub` the format cannot hold
@@ -439,16 +453,17 @@ default 8443) over TLS, as the personal-area contract version 1 describes:
 | `GET /api/v1/me/data/summary` | per category the number of the person's objects, no content |
 | `GET /api/v1/me/data/export` | the objects as one JSON object (`paperless.me-export/1`), built on every call and never stored; needs a sign-in at most 300 s old |
 
-The categories are the documents, tags, correspondents, document types and storage
-paths the person owns in Paperless, and the notes the person wrote on documents the
-person can see. Data classes follow the add-on's declaration: documents and notes
-`professional_secret`, correspondents `partner_contact`, tags, document types and
-storage paths `internal`.
+The categories are the documents, tags, correspondents, document types, storage paths
+and OCR templates the person owns in Paperless, and the notes the person wrote on
+documents the person can see. Data classes follow the add-on's declaration: documents and
+notes `professional_secret`, correspondents `partner_contact`, tags, document types,
+storage paths and OCR templates `internal`. OCR templates exist since Paperless-ngx 3.6;
+with an older release the summary and the export leave the category out.
 
 - **Summary.** Counts only, answered within 1.8 s (Mein Bereich waits 2 s). Documents
-  are counted by Paperless (`owner__id`). Tags, correspondents, document types and
-  storage paths have no owner filter in Paperless: their visible list is read page by
-  page (`fields=id,owner`) and counted here, up to 5000 visible objects per kind.
+  are counted by Paperless (`owner__id`). Tags, correspondents, document types, storage
+  paths and OCR templates have no owner filter in Paperless: their visible list is read
+  page by page (`fields=id,owner`) and counted here, up to 5000 visible objects per kind.
   Paperless has no list of notes: documents are read with their notes, the most notes
   first, until the first document without notes, at most 2000 documents. A category
   that is not counted in time, exceeds these limits or that Paperless refuses the
@@ -465,7 +480,8 @@ storage paths `internal`.
   operator's retention rule.
 
 Every request passes the same checks as a tool call (token signature, expiry, issuer,
-audience `mcp-paperless`, `preferred_username`); then only a person (a token with a
+audience `mcp-paperless`, `preferred_username`), but not the role check of
+`OIDC_REQUIRED_ROLES`; then only a person (a token with a
 session id; service accounts are refused) and only the client `papaia-me` are
 admitted. Paperless is read as that person through the gate, as the tools do: the gate
 admits only holders of a role of the archive (otherwise `403 forbidden`), and
@@ -572,6 +588,36 @@ PAPERLESS_GATE_SECRET_FILE=/run/papaia/secrets/paperless-gate/secret
 Leave the variable unset when Paperless is reached directly or through your own proxy
 (for example with the add-on `paperless-connect`): no gate header is sent, and the server
 works on the bearer token alone as before.
+
+### Role check (optional)
+
+`OIDC_REQUIRED_ROLES` names the realm roles of the archive, comma-separated, for example
+`paperless-user,paperless-admin`. A tool call then needs one of them in the person's
+token. A call without is refused before anything reaches Paperless or the gate in front of
+it, also when the Paperless account still exists, and writes one audit row (`denied`,
+`role_missing`).
+
+- The roles are read from the flat claim `roles` and, only when the token has no such
+  claim, from `realm_access.roles`. A token with neither carries no role: the call is
+  refused.
+- The refusal is a tool result with `isError`, whose text tells the model that the person
+  has no permission for the archive. The platform's error envelope (`error.v1`, code
+  `PK-ACCESS-001`, class `forbidden_or_not_found`, the correlation id of the call) is in
+  `_meta.error` of the result.
+- `describe_access` and `check_access` answer such a person with no rights, without asking
+  Paperless. `initialize` and `tools/list` need no role.
+- A service account carries no such role and passes the check; whether it is admitted is
+  the gate's decision. A token counts as one only when both marks hold: it has no `sid`
+  claim, and its `preferred_username` is exactly `service-account-` followed by the
+  token's `azp`. A person with a name like that is checked as any person.
+- The [personal area](#personal-area) is not affected: it answers as without this
+  setting, and a gate in front of Paperless decides there as before.
+
+Empty, the default, checks nothing: Paperless and the gate decide alone. Keep it empty
+with an identity provider that does not issue these roles (papaia with
+`AUTH_PROVIDER=external_oidc`); otherwise every person is refused. A value that names no
+role (`,`) stops the start. The roles count as of the token: a role taken away takes
+effect with the next token.
 
 ### Token handling
 

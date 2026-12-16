@@ -19,6 +19,7 @@ import httpx
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_request
+from fastmcp.tools import ToolResult
 from papaia_kit.correlation import correlation_id_from_headers
 
 from auth.models import OIDCClaims
@@ -32,8 +33,18 @@ from .audit import AuditTrail
 from .middleware import STATE_CLAIMS, STATE_CORRELATION_ID, STATE_TOKEN
 from .operations import OPERATIONS, Operation, declared_tool
 from .prefs import PaperlessFactory, PrefsSync
+from .roles import ROLE_MISSING, RoleCheck, refusal
 
 logger = logging.getLogger(__name__)
+
+# Operations that tell the caller's own rights: without a required role the answer is
+# "none", as for an account the gate does not admit, and Paperless is not asked.
+OWN_RIGHTS = frozenset({"describe_access", "check_access"})
+
+NOTE_STORED = (
+    "The note is stored, but the notes could not be read again, so this list may lack it. "
+    "Do not add the note again; get_notes lists it."
+)
 
 
 def _clamp_page_size(page_size: int) -> int:
@@ -59,11 +70,22 @@ def paperless_factory(settings: Settings, gate_secret: GateSecret | None) -> Pap
 
 
 class CallHooks:
-    """Around every call: the preference sync before, the audit row after."""
+    """Around every call: the role check and the preference sync before, the audit
+    row after."""
 
-    def __init__(self, audit: AuditTrail | None, prefs: PrefsSync | None) -> None:
+    def __init__(
+        self, audit: AuditTrail | None, prefs: PrefsSync | None, roles: RoleCheck
+    ) -> None:
         self.audit = audit
         self.prefs = prefs
+        self.roles = roles
+
+    def refuse(self, operation: Operation) -> tuple[str, ToolResult] | None:
+        # The two operations that tell the caller's own rights answer with none.
+        if operation.name in OWN_RIGHTS or self.roles.admits(_claims()):
+            return None
+        logger.info("Call refused: no required role (%s)", operation.name)
+        return ROLE_MISSING, refusal(_correlation_id())
 
     def before(self, operation: Operation) -> None:
         if self.prefs is None:
@@ -71,7 +93,8 @@ class CallHooks:
         try:
             state = get_http_request().state
             claims = getattr(state, STATE_CLAIMS, None)
-            if isinstance(claims, OIDCClaims):
+            # The sync writes to Paperless, so it needs the role as well.
+            if isinstance(claims, OIDCClaims) and self.roles.admits(claims):
                 self.prefs.schedule(
                     claims, getattr(state, STATE_TOKEN, None), _correlation_id()
                 )
@@ -134,7 +157,8 @@ def register_tools(
     )
     policy = retention.RetentionPolicy(settings.paperless_retention_field, table)
     as_person = paperless_factory(settings, gate_secret)
-    hooks = CallHooks(audit, prefs)
+    roles = RoleCheck(settings.required_roles)
+    hooks = CallHooks(audit, prefs, roles)
 
     def client() -> AbstractAsyncContextManager[httpx.AsyncClient]:
         """A client acting as the caller, with the gate secret when one is configured."""
@@ -421,11 +445,18 @@ def register_tools(
             return await api.delete_document(c, id)  # type: ignore[no-any-return]
 
     async def add_note(id: int, note: str) -> dict[str, Any]:
-        """Add a note to a document."""
+        """Add a note to a document and list the document's notes, the new one included.
+
+        ``stored: true`` with a ``message`` means that the note is stored but the list
+        could not be read again and may lack it; do not add the note again. The error
+        ``note_unconfirmed`` means that it may be stored or not: check ``get_notes``.
+        """
         async with client() as c:
-            notes = await api.add_note(c, id, note)
-        # Paperless answers with the document's notes as a list.
-        return notes if isinstance(notes, dict) else {"id": id, "notes": notes}
+            answered = await api.add_note(c, id, note)
+            notes = await api.read_stored_notes(c, id)
+        if notes is not None:
+            return {"id": id, "notes": notes}
+        return {"id": id, "notes": answered, "stored": True, "message": NOTE_STORED}
 
     async def create_tag(name: str, color: str | None = None) -> dict[str, Any]:
         """Create a new tag. ``color`` is a hex color string (e.g. ``#ff0000``)."""
@@ -446,6 +477,8 @@ def register_tools(
         correspondent) the ids you may read, write or delete. Ids and rights only,
         never titles or content; at most 500 objects per kind, newest documents first.
         """
+        if not roles.admits(_require_claims()):
+            return access.no_scopes()
         async with client() as c:
             return await access.describe_access(c)
 
@@ -456,6 +489,8 @@ def register_tools(
         the asked order. A document you cannot see is not allowed, whether it exists
         or not; no titles or content.
         """
+        if not roles.admits(_require_claims()):
+            return access.none_allowed(resources)
         async with client() as c:
             return await access.check_access(c, resources, right)
 
@@ -493,11 +528,16 @@ def register_tools(
 # ---------------------------------------------------------------------------
 
 
+def _claims() -> OIDCClaims | None:
+    """The request's verified claims, placed in scope state by the auth middleware."""
+    claims = getattr(get_http_request().state, STATE_CLAIMS, None)
+    return claims if isinstance(claims, OIDCClaims) else None
+
+
 def _require_claims() -> OIDCClaims:
-    """Fetch the per-request OIDC claims placed in scope state by the auth middleware."""
-    request = get_http_request()
-    claims = getattr(request.state, STATE_CLAIMS, None)
-    if not isinstance(claims, OIDCClaims) or not claims.preferred_username:
+    """The request's verified claims; refuses the call without them."""
+    claims = _claims()
+    if claims is None or not claims.preferred_username:
         logger.error("Tool invoked without valid OIDC claims in scope state")
         raise ToolError("authentication required")
     return claims
