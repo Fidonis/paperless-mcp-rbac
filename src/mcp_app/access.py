@@ -23,7 +23,7 @@ answer never claims more than Paperless would allow.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -112,7 +112,12 @@ async def describe_access(client: httpx.AsyncClient) -> dict[str, Any]:
     try:
         return await _describe_access(client)
     except api.UnknownUserError:
-        return {"scopes": [], "as_of": _now()}
+        return no_scopes()
+
+
+def no_scopes() -> dict[str, Any]:
+    """The ``describe_access`` answer of a caller without any right."""
+    return {"scopes": [], "as_of": _now()}
 
 
 async def _describe_access(client: httpx.AsyncClient) -> dict[str, Any]:
@@ -164,6 +169,15 @@ async def check_access(
         row = visible.get(resource)
         return row is not None and right in rights_of(row, model, grants)
 
+    return _results(resources, allowed)
+
+
+def none_allowed(resources: Sequence[int]) -> dict[str, Any]:
+    """The ``check_access`` answer of a caller without any right."""
+    return _results(resources, lambda _resource: False)
+
+
+def _results(resources: Sequence[int], allowed: Callable[[int], bool]) -> dict[str, Any]:
     return {
         "results": [
             {"type": "document", "id": resource, "allowed": allowed(resource)}

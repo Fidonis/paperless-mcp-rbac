@@ -17,7 +17,8 @@ There is no erasure route: archived documents are business records kept under th
 operator's retention rule.
 
 Every request passes the same checks as a tool call: the token (signature, expiry,
-issuer, the audience ``mcp-paperless``) and ``preferred_username``. On top, only a
+issuer, the audience ``mcp-paperless``) and ``preferred_username``, but not the role
+check of ``OIDC_REQUIRED_ROLES``, which is the tools' alone. On top, only a
 person (a token with a session id) and only the client ``papaia-me`` are admitted.
 Paperless is then read as that person through the gate, exactly as the tools do: the
 gate admits only holders of a role of the archive, and Paperless' own rights decide

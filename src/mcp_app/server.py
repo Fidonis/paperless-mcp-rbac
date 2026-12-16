@@ -84,6 +84,10 @@ def create_app(
             "get_document_metadata shows the retention date."
         ),
     )
+    if settings.required_roles:
+        logger.info("Tool calls of persons need one of %d role(s)", len(settings.required_roles))
+    else:
+        logger.info("OIDC_REQUIRED_ROLES is empty: tool calls are not checked for a role")
     trail = audit or AuditTrail.from_settings(settings, catalog_id())
     prefs = PrefsSync.from_settings(
         settings, paperless_factory(settings, gate_secret), prefs_exchanger

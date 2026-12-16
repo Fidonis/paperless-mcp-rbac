@@ -81,10 +81,13 @@ class Operation:
 class CallHooks(Protocol):
     """What happens around every call of a declared operation.
 
-    ``before`` runs first and must not raise; ``after`` runs exactly once per
-    call with its outcome (also for a refused input and a cancelled call) and
-    must not raise either.
+    ``refuse`` is asked first: an answer it gives ends the call before its
+    arguments are looked at. Otherwise ``before`` runs and must not raise.
+    ``after`` runs exactly once per call with its outcome (also for a refused
+    call, a refused input and a cancelled call) and must not raise either.
     """
+
+    def refuse(self, operation: Operation) -> tuple[str, ToolResult] | None: ...
 
     def before(self, operation: Operation) -> None: ...
 
@@ -202,8 +205,13 @@ class DeclaredTool(FunctionTool):
         operation, hooks = self._operation, self._hooks
         if operation is None or hooks is None:
             return await self._checked_run(arguments)
-        hooks.before(operation)
         started = time.monotonic()
+        refused = hooks.refuse(operation)
+        if refused is not None:
+            reason, answer = refused
+            await asyncio.shield(hooks.after(operation, arguments, "denied", reason, 0))
+            return answer
+        hooks.before(operation)
         failure: BaseException | None = None
         try:
             return await self._checked_run(arguments)

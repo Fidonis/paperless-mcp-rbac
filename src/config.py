@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     oidc_issuer_url: str = Field(min_length=1)
     oidc_audience: str = "mcp-paperless"
     oidc_jwks_cache_ttl: int = Field(default=3600, ge=0)
+    # Realm roles of the archive, comma-separated. When set, a tool call of a
+    # person whose token carries none of them is refused before anything
+    # reaches Paperless. Empty: no role check.
+    oidc_required_roles: str = ""
 
     # Paperless-ngx
     paperless_url: str = "http://paperless:8000"
@@ -109,6 +113,19 @@ class Settings(BaseSettings):
         # Compose renders an unset variable as an empty string.
         if value is None or not value.strip():
             return None
+        return value
+
+    @property
+    def required_roles(self) -> frozenset[str]:
+        """The roles of ``OIDC_REQUIRED_ROLES``, any one of which is enough."""
+        return frozenset(r for r in map(str.strip, self.oidc_required_roles.split(",")) if r)
+
+    @field_validator("oidc_required_roles")
+    @classmethod
+    def _names_a_role(cls, value: str) -> str:
+        # Something that looks set but names no role must not switch the check off.
+        if value.strip() and not value.replace(",", " ").strip():
+            raise ValueError("OIDC_REQUIRED_ROLES names no role")
         return value
 
     @field_validator("paperless_retention_field")
