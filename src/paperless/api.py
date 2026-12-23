@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import email.message
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -151,9 +152,12 @@ async def get_document_content(client: httpx.AsyncClient, doc_id: int) -> Any:
 
 
 async def download_document(
-    client: httpx.AsyncClient, doc_id: int, max_bytes: int
+    client: httpx.AsyncClient, doc_id: int, max_bytes: int, original: bool = False
 ) -> Any:
-    response = await client.get(f"/api/documents/{doc_id}/download/")
+    # Paperless serves the archived PDF/A by default; ``original=true`` returns the
+    # file as it was uploaded (an e-invoice keeps its embedded XML only there).
+    params = {"original": "true"} if original else None
+    response = await client.get(f"/api/documents/{doc_id}/download/", params=params)
     _raise_if_unknown_user(response)
     if response.status_code == 403:
         raise ToolError("forbidden")
@@ -167,12 +171,30 @@ async def download_document(
             f"(got {len(content)} bytes); use get_document_content for OCR text instead"
         )
     content_type = response.headers.get("content-type", "application/octet-stream")
-    return {
+    result = {
         "id": doc_id,
         "content_type": content_type,
         "size": len(content),
         "data_base64": base64.b64encode(content).decode("ascii"),
+        "original": original,
     }
+    filename = _attachment_name(response.headers.get("content-disposition", ""))
+    if filename:
+        result["filename"] = filename
+    return result
+
+
+def _attachment_name(disposition: str) -> str | None:
+    """The file name of a Content-Disposition header (RFC 6266), without any path."""
+    if not disposition:
+        return None
+    message = email.message.Message()
+    message["content-disposition"] = disposition
+    name = message.get_filename()
+    if not name:
+        return None
+    name = name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    return name[:255] or None
 
 
 async def list_tags(client: httpx.AsyncClient) -> Any:

@@ -151,7 +151,7 @@
     },
     {
       "name": "download_document",
-      "version": 1,
+      "version": 2,
       "effect": "read",
       "retry": "safe",
       "input_schema": {
@@ -164,6 +164,9 @@
           "id": {
             "type": "integer",
             "minimum": 1
+          },
+          "original": {
+            "type": "boolean"
           }
         }
       },
