@@ -75,6 +75,7 @@ def test_declaration_names_every_tool_once() -> None:
     assert set(names) == set(TOOLS_01) | STANDARD | ADDED
     versions = {op["name"]: op["version"] for op in data["operations"]}
     assert versions.pop("search_documents") == 2
+    assert versions.pop("download_document") == 2
     assert set(versions.values()) == {1}
 
 
@@ -120,8 +121,11 @@ async def test_annotations_follow_effect_and_retry(tools: dict[str, Any]) -> Non
 async def test_tools_of_01_keep_their_parameters(tools: dict[str, Any]) -> None:
     for name, parameters in TOOLS_01.items():
         schema = tools[name]["inputSchema"]
-        # search_documents version 2 adds optional filters only.
-        added = SEARCH_FILTERS if name == "search_documents" else set()
+        # Version 2 of search_documents adds optional filters only, version 2 of
+        # download_document the optional flag ``original``.
+        added = {"search_documents": SEARCH_FILTERS, "download_document": {"original"}}.get(
+            name, set()
+        )
         assert set(schema.get("properties", {})) == set(parameters) | added, name
         required = {p for p, needed in parameters.items() if needed}
         assert set(schema.get("required", [])) == required, name
@@ -386,6 +390,43 @@ async def test_download_answers_base64(mcp_client) -> None:
     payload = result["structuredContent"]
     assert base64.b64decode(payload["data_base64"]) == b"\x00\x01binary"
     assert payload["size"] == 8 and payload["content_type"] == "application/pdf"
+    assert payload["original"] is False and "filename" not in payload
+
+
+@respx.mock
+async def test_download_of_the_original_asks_paperless_for_it(mcp_client) -> None:
+    route = respx.get(f"{PAPERLESS}/api/documents/3/download/").mock(
+        return_value=httpx.Response(
+            200,
+            content=b"%PDF-1.7 zugferd",
+            headers={
+                "Content-Type": "application/pdf",
+                "Content-Disposition": 'attachment; filename="../../RE-2026-17.pdf"',
+            },
+        )
+    )
+    async with mcp_client(make_settings(None)) as mcp:
+        result = await mcp.call("download_document", {"id": 3, "original": True})
+    assert route.calls.last.request.url.params["original"] == "true"
+    payload = result["structuredContent"]
+    assert payload["original"] is True
+    assert payload["filename"] == "RE-2026-17.pdf"
+    async with mcp_client(make_settings(None)) as mcp:
+        await mcp.call("download_document", {"id": 3})
+    assert "original" not in route.calls.last.request.url.params
+
+
+@pytest.mark.parametrize(
+    ("header", "name"),
+    [
+        ("attachment; filename*=UTF-8''Rechnung%20M%C3%A4rz.pdf", "Rechnung März.pdf"),
+        ('inline; filename="C:\\scan\\beleg.pdf"', "beleg.pdf"),
+        ("attachment", None),
+        ("", None),
+    ],
+)
+def test_the_file_name_comes_from_the_header_without_a_path(header: str, name: str | None) -> None:
+    assert api._attachment_name(header) == name
 
 
 @respx.mock

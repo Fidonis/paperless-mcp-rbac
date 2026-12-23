@@ -243,14 +243,18 @@ def register_tools(
         async with client() as c:
             return await api.get_document_content(c, id)  # type: ignore[no-any-return]
 
-    async def download_document(id: int) -> dict[str, Any]:
-        """Download the original document file (size-capped), base64-encoded.
+    async def download_document(id: int, original: bool = False) -> dict[str, Any]:
+        """Download a document file (size-capped), base64-encoded.
 
+        By default the archived version Paperless made (PDF/A); ``original`` returns
+        the file as it was uploaded, for example an e-invoice with its embedded XML.
         Response size is capped at the server's ``PAPERLESS_MAX_DOWNLOAD_BYTES``
         limit. Use ``get_document_content`` for OCR text instead.
         """
         async with client() as c:
-            return await api.download_document(c, id, max_download_bytes)  # type: ignore[no-any-return]
+            return await api.download_document(  # type: ignore[no-any-return]
+                c, id, max_download_bytes, original
+            )
 
     async def list_tags() -> dict[str, Any]:
         """List all tags visible to the authenticated user."""
