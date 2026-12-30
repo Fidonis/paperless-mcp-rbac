@@ -23,6 +23,9 @@ MCP Client
 OIDCAuthMiddleware          ← validates token, rejects 401/403, attaches claims to scope
        │
        ▼
+RequestLimitMiddleware      ← reads the body: 256 KiB, a tool call 4 MiB, an upload more
+       │
+       ▼
 FastMCP tools               ← acquire claims, open per-request Paperless client
        │
        ▼
@@ -38,6 +41,7 @@ Paperless-ngx REST API      ← receives X-Papaia-Remote-User, enforces per-user
 | `src/auth/oidc.py` | `OIDCValidator`: JWKS caching, signature/expiry/audience/issuer checks |
 | `src/auth/models.py` | `OIDCClaims` Pydantic model (`sub`, `preferred_username`, roles, the claims of the audit row) |
 | `src/mcp_app/middleware.py` | `OIDCAuthMiddleware`: ASGI middleware wiring auth into every request |
+| `src/mcp_app/request_limit.py` | `RequestLimitMiddleware`: the larger limit of an upload, its places and time limits; `raise_library_limit()`: the same limit in the MCP library, checked at start |
 | `src/mcp_app/server.py` | `create_app()`: assembles middleware + FastMCP app |
 | `src/mcp_app/tools.py` | `register_tools()`: the 20 tools, each registered as its declared operation |
 | `src/mcp_app/operations.json` | The declared operations (name, version, effect, retry, input/output schema) of catalog entry `paperless.documents` |
@@ -227,6 +231,7 @@ See `src/.env.example` for the full list and descriptions.
 | `PAPERLESS_USERNAME_CLAIM` | `preferred_username` | Token claim forwarded as remote user. |
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | Seconds per Paperless request. |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | 10 MiB cap on file downloads. |
+| `PAPERLESS_MAX_UPLOAD_BYTES` | `26214400` | 25 MiB cap on file uploads, also the highest value; the request limit follows from it. |
 | `PAPERLESS_GATE_SECRET_FILE` | — | Optional. Secret file of a gate in front of Paperless; sent as `X-Papaia-Gate`, read anew per request, never logged. |
 | `PAPERLESS_RETENTION_FIELD` | `Retain until` | Custom field (date) with a document's retention date; `delete_document` refuses while it runs. Empty keeps the default. |
 | `PAPERLESS_RETENTION_TABLE` | — | Optional. YAML table document type id → years from the end of the `created` year; read anew per check; malformed refuses every deletion. |

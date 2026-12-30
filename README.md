@@ -142,6 +142,7 @@ Important variables:
 | `PAPERLESS_USERNAME_CLAIM` | `preferred_username` | JWT claim used as the remote-user value |
 | `PAPERLESS_HTTP_TIMEOUT` | `30` | HTTP timeout for Paperless calls in seconds |
 | `PAPERLESS_MAX_DOWNLOAD_BYTES` | `10485760` | Maximum response size for `download_document` |
+| `PAPERLESS_MAX_UPLOAD_BYTES` | `26214400` | Largest file `upload_document` takes, 25 MiB and at most that; the limit of the request follows from it, see [Size of a request](#size-of-a-request) |
 | `PAPERLESS_GATE_SECRET_FILE` | — (unset) | File with the secret of a gate in front of Paperless; when set, every Paperless request carries it in `X-Papaia-Gate` |
 | `PAPERLESS_RETENTION_FIELD` | `Retain until` | Name of the Paperless custom field (data type date) holding a document's retention date, see [Retention](#retention) |
 | `PAPERLESS_RETENTION_TABLE` | — (unset) | Optional YAML file mapping document type ids to retention periods in years, see [Retention](#retention) |
@@ -257,7 +258,8 @@ a `ToolError` with the Paperless status code.
 `delete_document` is refused with `retention_active` while the document's retention
 period runs, see [Retention](#retention).
 
-`upload_document` returns `{task_id}` (Paperless consumes the file in the background);
+`upload_document` takes a file of up to 25 MiB, see [Size of a request](#size-of-a-request),
+and returns `{task_id}` (Paperless consumes the file in the background);
 `add_note` returns `{id, notes}`, with the notes read again after the new one was stored
 (Paperless-ngx 3.6 answers the write itself with the notes from before). When only that
 read fails, the answer is no error: it adds `stored: true` and a `message` saying that the
@@ -277,6 +279,46 @@ a nested tag and removes the child tags of a removed one. The answer is
 (Paperless 3). Callers confirm the right `write` with `check_access` first, as for
 `update_document`. Callers confirm the delete right with `check_access`
 before `delete_document` (the catalog marks it `server_and_check_access`).
+
+### Size of a request
+
+`upload_document` takes a file of up to 25 MiB (`PAPERLESS_MAX_UPLOAD_BYTES`; the declared
+input schema names the same size as Base64, so the setting only goes lower). A larger file
+is refused with `file_too_large` and the limit in bytes and MiB.
+
+A request may be as large as that file as Base64 plus 4 MiB for the JSON around it. The
+larger limit is for an upload only:
+
+- The token is checked before the body is read. Without a valid one the answer is `401`
+  and nothing of the body is kept.
+- Above the 4 MiB of the MCP library a request has to be one call of `upload_document`
+  with the bulk in `file_base64`, from a caller the role check admits. Anything else is
+  refused with `request_too_large` before the library sees it.
+- A request that calls no tool (`initialize`, a listing, a notification) may have 256 KiB:
+  the library keeps what opens a session as long as the session.
+- At most two requests above 4 MiB are held at once, one per person. A further one waits
+  up to 10 seconds and is then refused with `busy` and `Retry-After`; nothing was run,
+  so the call can be repeated.
+- A body that stalls for 15 seconds or takes more than 120 is refused with `timeout`.
+
+These refusals are HTTP answers with a JSON-RPC error, given before a tool runs, so they
+write no audit row:
+
+| Status | Message begins with | Cause |
+|---|---|---|
+| `403` | `role_missing` | A request above 4 MiB without a required role |
+| `408` | `timeout` | The body came too slowly |
+| `413` | `file_too_large`, `request_too_large` | Above the limit |
+| `503` | `busy` | Both places for large requests are taken |
+
+**Memory.** Measured with Python 3.12: the idle server takes 84 MiB, one upload of 25 MiB
+up to 190 MiB more, two at once 380 MiB. Ten callers with 25 MiB each brought the server
+to 630 MiB. Give a container with a memory limit at least 768 MiB.
+
+**In front of the server.** A proxy between the caller and this server must let a request
+of 38 MiB pass (nginx: `client_max_body_size`, 1 MiB by default). Paperless gets the file
+itself, not the Base64 text: a proxy before Paperless needs the size of the file and some
+KiB.
 
 ### Retention
 
@@ -387,6 +429,7 @@ would allow.
 | Message | Meaning |
 |---|---|
 | `invalid_input: <field>: <rule>` | The arguments do not fit the declared input schema. |
+| `file_too_large: …` | The file is larger than `PAPERLESS_MAX_UPLOAD_BYTES`; the text names the limit. |
 | `role_missing: …` | `OIDC_REQUIRED_ROLES` is set and the person's token carries none of the roles; nothing was run, see [Role check](#role-check-optional). Not for `describe_access` and `check_access`, which answer with no rights. |
 | `forbidden`, `not_found` | Paperless refused the request or does not show the object. |
 | `paperless_unknown_user: …` | A gate in front of Paperless does not admit the user name (`403 {"error":"paperless_unknown_user"}`); the person needs a role of the archive. Not for `describe_access` and `check_access`, which answer with no rights. |
@@ -405,8 +448,8 @@ the [personal area](#personal-area) with a valid token writes one row as well, w
 `data_class`.
 
 - `allowed` when Paperless answered; `denied` when the request was refused as given
-  (`role_missing`, `invalid_input`, `forbidden`, `not_found`, `paperless_unknown_user`,
-  `unknown_tags`,
+  (`role_missing`, `invalid_input`, `file_too_large`, `forbidden`, `not_found`,
+  `paperless_unknown_user`, `unknown_tags`,
   `retention_active`, `retention_invalid`, `retention_unverifiable`, any other 4xx of
   Paperless except 408 and 429); `error` when the call failed (Paperless unreachable or
   5xx, `paperless_gate_secret_unavailable`, `paperless_gate_refused`, `note_unconfirmed`,

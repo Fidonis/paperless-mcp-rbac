@@ -261,7 +261,7 @@
     },
     {
       "name": "upload_document",
-      "version": 1,
+      "version": 2,
       "effect": "write",
       "retry": "at_most_once",
       "input_schema": {
@@ -276,7 +276,7 @@
             "type": "string",
             "contentEncoding": "base64",
             "minLength": 4,
-            "maxLength": 139810136
+            "maxLength": 34952536
           },
           "filename": {
             "type": "string",

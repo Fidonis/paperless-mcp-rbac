@@ -74,6 +74,8 @@ def test_declaration_names_every_tool_once() -> None:
     assert len(names) == len(set(names)) == 20
     assert set(names) == set(TOOLS_01) | STANDARD | ADDED
     versions = {op["name"]: op["version"] for op in data["operations"]}
+    # upload_document names the size a file may have, 100 MiB before.
+    assert versions.pop("upload_document") == 2
     assert versions.pop("search_documents") == 2
     assert set(versions.values()) == {1}
 

@@ -356,6 +356,7 @@ async def test_filtered_search_and_custom_fields_write_read_rows(audited) -> Non
     [
         (None, ("allowed", None)),
         (ToolError("file_base64 is not valid base64"), ("denied", "invalid_input")),
+        (ToolError("file_too_large: at most 5 bytes"), ("denied", "file_too_large")),
         (ToolError("download exceeds limit of 1 bytes (got 2 bytes)"), ("denied", "too_large")),
         (ToolError("authentication required"), ("denied", "unauthenticated")),
         (ToolError("paperless_gate_refused: rotation"), ("error", "paperless_gate_refused")),
