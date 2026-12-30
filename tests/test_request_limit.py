@@ -400,6 +400,19 @@ NO_UPLOADS: dict[str, Any] = {
         params={"name": "upload_document", "arguments": {}, "file_base64": FILE}
     ),
     "answer": {"jsonrpc": "2.0", "id": 1, "result": {"file_base64": FILE}},
+    # A valid upload besides: the library takes it for an answer, runs no tool and logs
+    # the whole of it. The smaller ones are no larger than a tool call may be.
+    **{
+        f"upload-with-{key}-{size}": _call(
+            params={
+                "name": "upload_document",
+                "arguments": {"file_base64": text, "filename": "scan.pdf"},
+            },
+            **{key: {"code": 1, "message": "x"}},
+        )
+        for key in ("error", "result")
+        for size, text in (("large", FILE), ("1-mib", FILE[:MIB]))
+    },
 }
 
 

@@ -319,7 +319,8 @@ def _called_tool(body: bytes) -> dict[str, Any] | None:
     """The ``params`` of one JSON-RPC request that calls a tool, None for anything else.
 
     It has to be a request to the library as well: with an id that is none, or without
-    one, the library takes it for a notification.
+    one, the library takes it for a notification, and with ``error`` or ``result`` beside
+    the call for an answer.
     """
     try:
         message = json.loads(body)
@@ -327,6 +328,7 @@ def _called_tool(body: bytes) -> dict[str, Any] | None:
         return None
     if (
         isinstance(message, dict)
+        and message.keys() <= {"jsonrpc", "id", "method", "params"}
         and message.get("jsonrpc") == "2.0"
         and type(message.get("id")) in (int, str)
         and message.get("method") == "tools/call"
