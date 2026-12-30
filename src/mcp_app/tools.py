@@ -33,6 +33,7 @@ from .audit import AuditTrail
 from .middleware import STATE_CLAIMS, STATE_CORRELATION_ID, STATE_TOKEN
 from .operations import OPERATIONS, Operation, declared_tool
 from .prefs import PaperlessFactory, PrefsSync
+from .request_limit import too_large
 from .roles import ROLE_MISSING, RoleCheck, refusal
 
 logger = logging.getLogger(__name__)
@@ -312,6 +313,8 @@ def register_tools(
             file_bytes = base64.b64decode(file_base64, validate=True)
         except Exception as exc:
             raise ToolError("file_base64 is not valid base64") from exc
+        if len(file_bytes) > settings.paperless_max_upload_bytes:
+            raise ToolError(too_large(settings.paperless_max_upload_bytes))
 
         async with client() as c:
             result = await api.upload_document(

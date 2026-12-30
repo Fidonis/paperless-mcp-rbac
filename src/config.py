@@ -8,6 +8,8 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _SRC_DIR = Path(__file__).resolve().parent
+# 25 MiB, the file size the declared input schema of upload_document names.
+DECLARED_UPLOAD_BYTES = 26_214_400
 
 
 class Settings(BaseSettings):
@@ -34,6 +36,11 @@ class Settings(BaseSettings):
     paperless_username_claim: str = "preferred_username"
     paperless_http_timeout: float = Field(default=30.0, gt=0)
     paperless_max_download_bytes: int = Field(default=10_485_760, gt=0)  # 10 MiB
+    # Largest file upload_document takes. The limit of the request follows from
+    # it. The declared input schema names 25 MiB, so a higher value is refused.
+    paperless_max_upload_bytes: int = Field(
+        default=DECLARED_UPLOAD_BYTES, gt=0, le=DECLARED_UPLOAD_BYTES
+    )
     # File holding the secret of a gate in front of Paperless. When set, every
     # request to PAPERLESS_URL carries it in X-Papaia-Gate, read anew from the
     # file for each request so that a rotated secret applies at once. Unset:

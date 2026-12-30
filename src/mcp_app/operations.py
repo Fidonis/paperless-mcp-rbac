@@ -29,9 +29,12 @@ from jsonschema.exceptions import best_match
 from mcp.types import ToolAnnotations
 from pydantic import PrivateAttr
 
+from config import DECLARED_UPLOAD_BYTES
 from paperless.api import UNKNOWN_USER
 from paperless.client import GateRefusedError
 from paperless.gate import GateSecretError
+
+from .request_limit import too_large, tool_call
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +108,7 @@ class CallHooks(Protocol):
 _DENIED_CODES = frozenset(
     {
         "invalid_input",
+        "file_too_large",
         "forbidden",
         "not_found",
         "paperless_unknown_user",
@@ -202,6 +206,10 @@ class DeclaredTool(FunctionTool):
     _hooks: CallHooks | None = PrivateAttr(default=None)
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
+        with tool_call():
+            return await self._reported_run(arguments)
+
+    async def _reported_run(self, arguments: dict[str, Any]) -> ToolResult:
         operation, hooks = self._operation, self._hooks
         if operation is None or hooks is None:
             return await self._checked_run(arguments)
@@ -242,6 +250,8 @@ class DeclaredTool(FunctionTool):
             _VALIDATORS[cache_key] = validator
         error = best_match(validator.iter_errors(arguments))
         if error is not None:
+            if error.validator == "maxLength" and "contentEncoding" in error.schema:
+                raise ToolError(too_large(DECLARED_UPLOAD_BYTES))
             raise ToolError(f"invalid_input: {_where(error.path)}: {error.validator}")
         try:
             return await super().run(arguments)

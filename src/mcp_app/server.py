@@ -22,6 +22,8 @@ from .audit import AuditTrail
 from .middleware import OIDCAuthMiddleware
 from .personal import PersonalArea
 from .prefs import Exchanger, PrefsSync
+from .request_limit import RequestLimitMiddleware, raise_library_limit
+from .roles import RoleCheck
 from .tools import paperless_factory, register_tools
 
 logger = logging.getLogger(__name__)
@@ -102,6 +104,9 @@ def create_app(
         trail.start()
         try:
             async with mcp_lifespan(application) as state:
+                raise_library_limit(
+                    app, settings.mcp_path, settings.paperless_max_upload_bytes
+                )
                 yield state
         finally:
             if prefs is not None:
@@ -114,6 +119,12 @@ def create_app(
     # /healthz is what the platform's doctor probes; /health stays for existing checks.
     app.add_route("/healthz", _health, methods=["GET"])
     app.add_route("/health", _health, methods=["GET"])
+    # The one added last runs first: the token is checked before a body is read.
+    app.add_middleware(
+        RequestLimitMiddleware,
+        max_upload=settings.paperless_max_upload_bytes,
+        roles=RoleCheck(settings.required_roles),
+    )
     app.add_middleware(OIDCAuthMiddleware, validator=validator)
     # The personal area: its own app on its own TLS port (main.py), with the same
     # token check, gate secret and audit trail as the tools.

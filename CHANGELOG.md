@@ -12,6 +12,24 @@ based on merged pull requests; this file mirrors the published releases.
 
 <!-- Updated automatically by release-drafter as PRs are merged to `main`. -->
 
+### Added
+- `PAPERLESS_MAX_UPLOAD_BYTES` (default and highest value 25 MiB): the largest file
+  `upload_document` takes. The limit of the request follows from it.
+
+### Changed
+- `upload_document` is declared as version 2: a file of up to 25 MiB (`file_base64`,
+  `maxLength` 34952536) instead of 100 MiB. No file above some 3 MiB came through with
+  the releases since 0.2.0, so no call that worked is refused. The catalog of the
+  add-ons that run this server has to declare the same version and length.
+
+### Fixed
+- `upload_document` failed for files above some 3 MiB with `413 Request body too large`
+  (#70): the locked `mcp` library limits a request to 4 MiB. An upload now gets the room
+  its file needs; every other request keeps that limit. The token is checked before the
+  body is read, at most two large requests are held at once, one per person, and the
+  memory of an answered upload is freed at once instead of with the session. A file that
+  is too large is refused with `file_too_large` and the limit.
+
 ## [0.3.1] - 2026-12-16
 
 ### Added
