@@ -291,9 +291,11 @@ larger limit is for an upload only:
 
 - The token is checked before the body is read. Without a valid one the answer is `401`
   and nothing of the body is kept.
-- A caller without a role of `OIDC_REQUIRED_ROLES`, and every request but an upload, stays
-  at the 4 MiB of the MCP library. Above it, only text in Base64 counts as a file; any
-  other content is refused with `request_too_large`.
+- Above the 4 MiB of the MCP library a request has to be one call of `upload_document`
+  with the bulk in `file_base64`, from a caller the role check admits. Anything else is
+  refused with `request_too_large` before the library sees it.
+- A request that calls no tool (`initialize`, a listing, a notification) may have 256 KiB:
+  the library keeps what opens a session as long as the session.
 - At most two requests above 4 MiB are held at once, one per person. A further one waits
   up to 10 seconds and is then refused with `busy` and `Retry-After`; nothing was run,
   so the call can be repeated.

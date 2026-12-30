@@ -25,7 +25,8 @@ based on merged pull requests; this file mirrors the published releases.
 ### Fixed
 - `upload_document` failed for files above some 3 MiB with `413 Request body too large`
   (#70): the locked `mcp` library limits a request to 4 MiB. An upload now gets the room
-  its file needs; every other request keeps that limit. The token is checked before the
+  its file needs; every other tool call keeps that limit, and a request that calls no
+  tool may have 256 KiB. The token is checked before the
   body is read, at most two large requests are held at once, one per person, and the
   memory of an answered upload is freed at once instead of with the session. A file that
   is too large is refused with `file_too_large` and the limit.

@@ -8,6 +8,7 @@ are those of the running server.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -30,6 +32,7 @@ from conftest import make_settings
 from mcp_app.operations import OPERATIONS
 from mcp_app.request_limit import (
     LARGE_AT_ONCE,
+    NO_TOOL_CALL,
     SMALL_REQUEST,
     LibraryLimitError,
     encoded_size,
@@ -88,6 +91,7 @@ class Server:
             free.bind(("127.0.0.1", 0))
             self.port = free.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
+        self.log = tempfile.TemporaryFile()  # noqa: SIM115 - closed in stop()
         self.process = subprocess.Popen(
             [
                 sys.executable,
@@ -97,6 +101,7 @@ class Server:
                 *(f"{k}={v}" for k, v in settings.items()),
             ],
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            stderr=self.log,
         )
         for _ in range(150):
             try:
@@ -153,6 +158,11 @@ class Server:
     def stop(self) -> None:
         self.process.terminate()
         self.process.wait(10)
+        self.log.close()
+
+    def logged(self) -> bytes:
+        self.log.seek(0)
+        return self.log.read()
 
 
 def rpc(method: str, params: dict[str, Any]) -> bytes:
@@ -345,6 +355,96 @@ def test_only_a_file_makes_a_request_large(serve: Callable[..., Server]) -> None
         assert server.memory("VmHWM") - before < 80
 
 
+FILE = base64.b64encode(bytes(9 * MIB)).decode()
+
+
+def _call(**changes: Any) -> dict[str, Any]:
+    """A valid upload with the file ``x``; ``changes`` replaces fields of the message."""
+    arguments = {"file_base64": "x", "filename": "scan.pdf"}
+    params = {"name": "upload_document", "arguments": arguments}
+    return {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params, **changes}
+
+
+# Each holds one text of 12 MiB in Base64, which is not the file of an upload.
+NO_UPLOADS: dict[str, Any] = {
+    "initialize": _call(
+        method="initialize",
+        params={
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": FILE, "version": "0"},
+        },
+    ),
+    "notification": {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"a": FILE}},
+    # Without an id, or with one that is none, the library takes a call for a
+    # notification it does not know and logs the whole of it.
+    "call-without-id": {
+        "jsonrpc": "2.0",
+        "method": "tools/call",
+        "params": {"name": "upload_document", "arguments": {"file_base64": FILE}},
+    },
+    "call-with-null-id": _call(
+        id=None, params={"name": "upload_document", "arguments": {"file_base64": FILE}}
+    ),
+    "batch": [_call(params={"name": "upload_document", "arguments": {"file_base64": FILE}})],
+    "tool-name": _call(params={"name": FILE, "arguments": {}}),
+    "other-tool": _call(params={"name": "add_note", "arguments": {"file_base64": FILE}}),
+    "id": _call(id=FILE),
+    "other-argument": _call(
+        params={"name": "upload_document", "arguments": {"file_base64": "x", "filename": FILE}}
+    ),
+    "deeper": _call(
+        params={"name": "upload_document", "arguments": {"tags": {"file_base64": FILE}}}
+    ),
+    "beside-the-arguments": _call(
+        params={"name": "upload_document", "arguments": {}, "file_base64": FILE}
+    ),
+    "answer": {"jsonrpc": "2.0", "id": 1, "result": {"file_base64": FILE}},
+}
+
+
+@pytest.mark.parametrize("message", NO_UPLOADS.values(), ids=NO_UPLOADS)
+def test_only_the_file_of_an_upload_may_be_large(
+    serve: Callable[..., Server], paperless: Paperless, message: Any
+) -> None:
+    """Refused before the library sees it: nothing reaches a session or the log."""
+    server = serve()
+    session = None if "initialize" in str(message)[:200] else server.session()
+    refused = server.post(json.dumps(message).encode(), "anna", session)
+    assert refused.status_code == 413
+    assert refusal(refused).startswith("request_too_large: ")
+    assert len(server.logged()) < 4096
+    assert paperless.files == []
+
+
+@NEEDS_PROC
+def test_opening_sessions_with_much_text_costs_no_memory(serve: Callable[..., Server]) -> None:
+    """The library keeps the parameters of ``initialize`` as long as the session."""
+    server = serve()
+    server.session()
+    before = server.memory("VmRSS")
+    for size in (25 * MIB, 3 * MIB):
+        opening = NO_UPLOADS["initialize"]
+        opening["params"]["clientInfo"]["name"] = "A" * (size // 3 * 4)
+        body = json.dumps(opening).encode()
+        for _ in range(20):
+            assert server.post(body).status_code == 413
+    assert server.memory("VmRSS") - before < 200
+
+
+def test_what_is_no_tool_call_stays_far_below_it(serve: Callable[..., Server]) -> None:
+    server = serve()
+    session = server.session()
+    ping = b'{"jsonrpc":"2.0","id":1,"method":"ping"%s}'
+    fits = ping % (b" " * (NO_TOOL_CALL - len(ping) + 2))
+    assert len(fits) == NO_TOOL_CALL
+    assert server.post(fits, "anna", session).status_code == 200
+    for body in (fits + b" ", b"{" + b" " * NO_TOOL_CALL):
+        refused = server.post(body, "anna", session)
+        assert refused.status_code == 413
+        assert "256 KiB" in refusal(refused)
+
+
 @pytest.mark.parametrize("method", ["GET", "DELETE", "PUT"])
 def test_another_method_brings_no_large_body(serve: Callable[..., Server], method: str) -> None:
     server = serve()
@@ -353,9 +453,14 @@ def test_another_method_brings_no_large_body(serve: Callable[..., Server], metho
 
 
 def test_a_small_request_is_read_as_before(serve: Callable[..., Server]) -> None:
+    """A call of any tool, up to the limit of the library."""
     server = serve()
-    answer = server.post(b"{" + b" " * (SMALL_REQUEST - 2) + b"}", "anna", server.session())
-    assert answer.status_code == 400
+    call = rpc("tools/call", {"name": "add_note", "arguments": {"id": "x"}})
+    body = call[:-1] + b" " * (SMALL_REQUEST - len(call)) + b"}"
+    assert len(body) == SMALL_REQUEST
+    answer = result(server.post(body, "anna", server.session()))
+    assert answer["content"][0]["text"].startswith("invalid_input: ")
+    assert server.post(body + b" ", "anna", server.session()).status_code == 413
     assert httpx.get(server.url + "/healthz").json() == {"status": "ok"}
 
 
@@ -396,9 +501,11 @@ def test_one_person_takes_one_place(serve: Callable[..., Server], paperless: Pap
         first = pool.submit(server.upload, data, "anna")
         assert paperless.arrived.acquire(timeout=20)
         second = pool.submit(server.upload, data, "anna")
+        # A place is free, but not for her.
+        assert not paperless.arrived.acquire(timeout=3)
+        assert not second.done()
         other = pool.submit(server.upload, data, "ben")
         assert paperless.arrived.acquire(timeout=20)
-        assert not paperless.arrived.acquire(timeout=1)
         paperless.hold.set()
         for call in (first, second, other):
             assert not result(call.result())["isError"]
@@ -409,7 +516,7 @@ def test_a_body_that_never_ends_gives_its_place_back(
     serve: Callable[..., Server], paperless: Paperless
 ) -> None:
     """Persons who only announce a large body do not keep the others out."""
-    server = serve()
+    server = serve(BODY_STALL="3")
     open_sockets = []
     for n in range(LARGE_AT_ONCE):
         sock = socket.create_connection(("127.0.0.1", server.port), timeout=40)
@@ -424,6 +531,25 @@ def test_a_body_that_never_ends_gives_its_place_back(
     assert not result(server.upload(scan(4)))["isError"]
     with open_sockets.pop() as sock:
         assert _read_status(sock) == 408
+
+
+def test_a_body_that_only_trickles_in_ends_at_the_total_limit(
+    serve: Callable[..., Server],
+) -> None:
+    """Every part comes long before the body counts as stalled."""
+    server = serve(BODY_TOTAL="3", BODY_STALL="60")
+    with socket.create_connection(("127.0.0.1", server.port), timeout=0.25) as sock:
+        sock.sendall(
+            b"POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer slow\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 30000000\r\n\r\n{"
+        )
+        started, answer = time.monotonic(), b""
+        while not answer and time.monotonic() - started < 12:
+            sock.sendall(b" ")
+            with contextlib.suppress(TimeoutError):
+                answer = sock.recv(200)
+    assert answer.startswith(b"HTTP/1.1 408 ")
+    assert 2.5 < time.monotonic() - started < 8
 
 
 def test_a_caller_who_hangs_up_keeps_the_place_until_the_tool_is_done(
@@ -454,11 +580,13 @@ def test_a_caller_who_hangs_up_keeps_the_place_until_the_tool_is_done(
 def test_the_memory_of_an_upload_is_given_back(serve: Callable[..., Server]) -> None:
     """Every upload opens a session of its own, and none of them is ever closed."""
     server, data = serve(), scan(25)
-    result(server.upload(data))
-    first = server.memory("VmHWM")
-    for _ in range(7):
+    # How much the allocator keeps settles with the first ones, depending on the
+    # version of Python; a kept upload would add some 70 MiB each time.
+    peaks = []
+    for _ in range(12):
         result(server.upload(data))
-    assert server.memory("VmHWM") - first < 80
+        peaks.append(server.memory("VmHWM"))
+    assert peaks[-1] - peaks[5] < 70, peaks
 
 
 # -- the limit of the library ---------------------------------------------------------

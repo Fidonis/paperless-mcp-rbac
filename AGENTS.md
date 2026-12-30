@@ -23,7 +23,7 @@ MCP Client
 OIDCAuthMiddleware          ← validates token, rejects 401/403, attaches claims to scope
        │
        ▼
-RequestLimitMiddleware      ← reads the body: 4 MiB, an upload more, two of them at once
+RequestLimitMiddleware      ← reads the body: 256 KiB, a tool call 4 MiB, an upload more
        │
        ▼
 FastMCP tools               ← acquire claims, open per-request Paperless client

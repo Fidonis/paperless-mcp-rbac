@@ -4,7 +4,9 @@ requests: a real HTTP server whose memory can be read from outside.
 Only the check of the token's signature is replaced: the token names the caller,
 ``<sub>`` or ``<sub>:<role>``; ``bad`` is refused as an invalid token.
 
-    python tests/upload_server.py <port> <url of Paperless> [KEY=value ...]
+    python tests/upload_server.py <port> <url of Paperless> [key=value ...] [CONSTANT=number ...]
+
+A name in capitals shortens a time limit of ``mcp_app.request_limit`` for a test.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import uvicorn
 from auth.models import OIDCClaims
 from auth.oidc import InvalidTokenError, OIDCValidator
 from config import Settings
+from mcp_app import request_limit
 from mcp_app.server import create_app
 
 
@@ -32,6 +35,9 @@ async def _validate(_self: OIDCValidator, token: str) -> OIDCClaims:
 def main() -> None:
     port, paperless, *pairs = sys.argv[1:]
     overrides: dict[str, Any] = dict(p.split("=", 1) for p in pairs)
+    for name in [n for n in overrides if n.isupper()]:
+        assert hasattr(request_limit, name), name
+        setattr(request_limit, name, float(overrides.pop(name)))
     OIDCValidator.validate = _validate  # type: ignore[method-assign]
     settings = Settings(
         _env_file=None,

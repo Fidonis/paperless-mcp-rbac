@@ -13,9 +13,13 @@ byte of a body is read, and looks at a request in this order:
    its place before the large part of its body is read. A body that stalls or takes too
    long gives it back; otherwise it is kept until the tool is done, also when the caller
    hung up meanwhile, and until the session let go of the request (:meth:`_let_go`).
-3. **What makes it large.** Only a text in Base64 does. Outside such texts a large request
-   holds no more than a small one: many small JSON values take some thirty times their
-   size in memory, so 35 MiB of them would take a gigabyte.
+3. **What makes it large.** Only the file of an upload does: ``params.arguments.file_base64``
+   of one call of ``upload_document``, in Base64. Everything around it holds no more than a
+   small request. Many small JSON values take some thirty times their size in memory, so
+   35 MiB of them would take a gigabyte; the library keeps what ``initialize`` brings as
+   long as the session, and writes a notification it does not know to the log.
+
+For the last reason a request that calls no tool stays below :data:`NO_TOOL_CALL`.
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from typing import Any
 
 from fastmcp.server.dependencies import get_http_request
 from mcp.server.transport_security import (
@@ -47,6 +52,8 @@ logger = logging.getLogger(__name__)
 
 # The library's own limit: that of every request but an upload.
 SMALL_REQUEST = DEFAULT_MAX_REQUEST_BODY_SIZE
+# What every request may bring that calls no tool: opening a session, a notification.
+NO_TOOL_CALL = 256 * 1024
 # Large requests held at once, over all callers; one person takes one place.
 LARGE_AT_ONCE = 2
 # Seconds a request waits for a place, a held body may stall and may take in all.
@@ -61,7 +68,9 @@ STATE_CALL = "large_call"
 _SESSION = b"mcp-session-id"
 
 # A JSON string of Base64 characters only, long enough to matter.
-_FILE = re.compile(rb'"[A-Za-z0-9+/=]{65536,}+"')
+_TEXT = re.compile(rb'"[A-Za-z0-9+/=]{65536,}+"')
+_UPLOAD = "upload_document"
+_FILE = "file_base64"
 
 
 class LibraryLimitError(RuntimeError):
@@ -168,7 +177,7 @@ class RequestLimitMiddleware:
                 return
             if body is None:
                 return
-            large = len(body) > SMALL_REQUEST
+            heavy = len(body) > NO_TOOL_CALL
             pending = [body]
             del body
             call = _Call()
@@ -186,7 +195,7 @@ class RequestLimitMiddleware:
                     session = dict(message.get("headers", [])).get(_SESSION, session)
                 await send(message)
 
-            if not large:
+            if not heavy:
                 await self.app(scope, replay, send)
                 return
             scope["state"][STATE_CALL] = call
@@ -200,8 +209,8 @@ class RequestLimitMiddleware:
     async def _let_go(self, scope: Scope, session: bytes) -> None:
         """Make the session forget the request it answered last.
 
-        An idle session of the library keeps its last request, here the body and the
-        file as text, some 70 MiB, for up to 30 minutes, and a caller may open many
+        An idle session of the library keeps its last request, for an upload the body and
+        the file as text, some 70 MiB, for up to 30 minutes, and a caller may open many
         sessions. A ping takes its place. It also comes after the request in the
         session's order: once it is answered, the tool call of the request has begun or
         never will.
@@ -230,7 +239,7 @@ class RequestLimitMiddleware:
             async with asyncio.timeout(PING):
                 await self.app(own, receive, send)
         except TimeoutError:
-            logger.warning("a session did not answer a ping after a large request")
+            logger.warning("a session did not answer the ping after a call")
 
     async def _read(
         self, scope: Scope, receive: Receive, claims: OIDCClaims, held: AsyncExitStack[bool | None]
@@ -267,11 +276,18 @@ class RequestLimitMiddleware:
             if not message.get("more_body", False):
                 break
         body = b"".join(parts)
-        if size > SMALL_REQUEST and size - _file_bytes(body) > SMALL_REQUEST:
+        if size > SMALL_REQUEST:
+            if not _is_upload(body):
+                raise _RefusedError(
+                    413,
+                    f"request_too_large: only the file of {_UPLOAD} may be larger than "
+                    f"{in_words(SMALL_REQUEST)}",
+                )
+        elif size > NO_TOOL_CALL and _called_tool(body) is None:
             raise _RefusedError(
                 413,
-                "request_too_large: only the file of upload_document may be larger than "
-                f"{in_words(SMALL_REQUEST)}",
+                "request_too_large: only a tool call may be larger than "
+                f"{NO_TOOL_CALL} bytes ({NO_TOOL_CALL // 1024} KiB)",
             )
         return body
 
@@ -299,11 +315,47 @@ def _content_length(scope: Scope) -> int:
     return int(value) if value is not None and value.isdigit() else 0
 
 
-def _file_bytes(body: bytes) -> int:
-    """The bytes of ``body`` in long Base64 strings; ``/`` may be written ``\\/``."""
+def _called_tool(body: bytes) -> dict[str, Any] | None:
+    """The ``params`` of one JSON-RPC request that calls a tool, None for anything else.
+
+    It has to be a request to the library as well: with an id that is none, or without
+    one, the library takes it for a notification.
+    """
+    try:
+        message = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    if (
+        isinstance(message, dict)
+        and message.get("jsonrpc") == "2.0"
+        and type(message.get("id")) in (int, str)
+        and message.get("method") == "tools/call"
+        and isinstance(message.get("params"), dict)
+    ):
+        params: dict[str, Any] = message["params"]
+        return params
+    return None
+
+
+def _is_upload(body: bytes) -> bool:
+    """Whether the longest Base64 text of ``body`` is the file of an upload, and the rest
+    no larger than a small request.
+
+    A mark takes the place of that text and the rest is read as JSON, so nothing large is
+    ever parsed here. Some writers send ``/`` as ``\\/``; both are read alike, which
+    changes no quotation mark and so not where a text begins or ends.
+    """
     plain = body.replace(b"\\/", b"/") if b"\\/" in body else body
-    found = sum(match.end() - match.start() for match in _FILE.finditer(plain))
-    return found + len(body) - len(plain) if found else 0
+    found = max(_TEXT.finditer(plain), key=lambda m: m.end() - m.start(), default=None)
+    if found is None or len(plain) - (found.end() - found.start()) > SMALL_REQUEST:
+        return False
+    mark = uuid.uuid4().hex
+    rest = b"".join((plain[: found.start()], b'"', mark.encode(), b'"', plain[found.end() :]))
+    params = _called_tool(rest)
+    if params is None or params.get("name") != _UPLOAD:
+        return False
+    arguments = params.get("arguments")
+    return isinstance(arguments, dict) and arguments.get(_FILE) == mark
 
 
 async def _refuse(send: Send, refused: _RefusedError) -> None:
