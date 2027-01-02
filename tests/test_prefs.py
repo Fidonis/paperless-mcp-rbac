@@ -338,6 +338,16 @@ async def test_settings_already_matching_are_not_written(tmp_path: Path) -> None
 
 
 @respx.mock
+async def test_a_record_nobody_saved_is_not_written(tmp_path: Path) -> None:
+    # The platform's defaults are nobody's choice.
+    read, write = _paperless_ui({"dark_mode": {"use_system": False, "enabled": True}})
+    sync = _sync(tmp_path, Reader(_prefs("browser", "system", "0")), Clock())
+    sync.schedule(PERSON, "test-token", "cid")
+    await sync.wait()
+    assert read.call_count == 0 and write.call_count == 0
+
+
+@respx.mock
 async def test_one_sync_per_person_at_a_time(tmp_path: Path) -> None:
     _paperless_ui()
     reader = Reader()

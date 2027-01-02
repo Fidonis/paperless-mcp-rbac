@@ -10,7 +10,8 @@ values over to the person's Paperless settings:
    ``ExchangeClient``, the only place that builds exchange requests. The client
    authenticates with ``private_key_jwt`` (``mcp_app.client_key``).
 2. The kit's ``PreferencesClient`` reads the person's preferences with their
-   ``etag``. An etag already applied for this person ends the sync.
+   ``etag``. An etag already applied for this person ends the sync, and so does
+   a record the person never saved: it holds the platform's defaults only.
 3. Otherwise the person's own ``/api/ui_settings/`` in Paperless is read, the
    two values are merged in, and the whole settings object is written back as
    that person (Paperless replaces the stored object on every write, so the
@@ -61,6 +62,8 @@ AUDIT_OPERATION = "apply_preferences"
 # The value sets of the preference store (papaia-me, prefs.model).
 LOCALES = {"de": "de-de", "en": "en-us"}
 APPEARANCES = ("light", "dark", "system")
+# The etag of a record nobody saved yet: it holds the platform's defaults.
+NEVER_SAVED = "0"
 MAX_PEOPLE = 10_000
 
 # read(subject_token, correlation_id) -> the person's preferences.
@@ -267,6 +270,8 @@ class PrefsSync:
             raise _Skip(f"exchange refused ({exc.reason})") from None
         except PreferencesError as exc:
             raise _Skip(f"preference store refused ({exc.reason})") from None
+        if prefs.etag == NEVER_SAVED:
+            raise _Skip("nothing saved")
         person = self._people.get(claims.sub)
         if person is not None and person.etag == prefs.etag:
             raise _Skip("unchanged")
