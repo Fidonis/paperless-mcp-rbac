@@ -341,10 +341,14 @@ async def test_settings_already_matching_are_not_written(tmp_path: Path) -> None
 async def test_a_record_nobody_saved_is_not_written(tmp_path: Path) -> None:
     # The platform's defaults are nobody's choice.
     read, write = _paperless_ui({"dark_mode": {"use_system": False, "enabled": True}})
-    sync = _sync(tmp_path, Reader(_prefs("browser", "system", "0")), Clock())
+    reader = Reader(_prefs("browser", "system", "0"))
+    sync = _sync(tmp_path, reader, Clock())
     sync.schedule(PERSON, "test-token", "cid")
     await sync.wait()
     assert read.call_count == 0 and write.call_count == 0
+    # Nothing to write still counts as looked at: no exchange per tool call.
+    assert sync.schedule(PERSON, "test-token", "cid") is None
+    assert len(reader.calls) == 1
 
 
 @respx.mock
