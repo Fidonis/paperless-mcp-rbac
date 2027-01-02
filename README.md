@@ -513,10 +513,13 @@ own Paperless settings:
    exchanged for the audience `papaia-prefs` (RFC 8693, through the kit's exchange
    client, which declares `papaia-prefs` as the one downstream audience of this server).
    The server's client authenticates with `private_key_jwt`.
-2. `GET /api/v1/preferences/me` returns `locale`, `appearance` and an `etag`. An etag
-   already applied for the person ends the sync, and so does a record the person never
-   saved: it holds the platform's defaults only. The applied etag is kept in memory, so
-   after a restart the choice is applied once more.
+2. `GET /api/v1/preferences/me` returns `locale`, `appearance` and an `etag`. A record the
+   person never saved ends the sync: it holds the platform's defaults only. So does a
+   choice already applied for the person, also when the record changed for another reason
+   (notifications, welcome hints): a value they change inside Paperless stands until they
+   change their choice in Mein Bereich. What was applied is kept in memory only, so after a
+   restart the choice is applied once more, also over a change made inside Paperless in the
+   meantime.
 3. The person's `/api/ui_settings/` is read, the two values are merged in, and the whole
    object is written back as that person, so every other setting (saved views,
    dashboard) stays. Nothing is written when Paperless already shows the chosen values.

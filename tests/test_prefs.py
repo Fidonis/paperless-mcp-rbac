@@ -318,6 +318,25 @@ async def test_unchanged_etag_writes_nothing_after_the_window(tmp_path: Path) ->
 
 
 @respx.mock
+async def test_a_new_etag_with_the_same_choice_writes_nothing(tmp_path: Path) -> None:
+    # The mock keeps its settings, as after a change made in Paperless: applying
+    # the choice again would write again.
+    read, write = _paperless_ui()
+    reader, clock = Reader(_prefs("de", "dark", "e1"), _prefs("de", "dark", "e2")), Clock()
+    await _twice(_sync(tmp_path, reader, clock), clock)
+    assert len(reader.calls) == 2
+    assert read.call_count == 1 and write.call_count == 1
+
+
+@respx.mock
+async def test_a_first_save_of_the_default_values_is_applied(tmp_path: Path) -> None:
+    _, write = _paperless_ui()
+    reader, clock = Reader(_prefs("de", "dark", "0"), _prefs("de", "dark", "e1")), Clock()
+    await _twice(_sync(tmp_path, reader, clock), clock)
+    assert write.call_count == 1
+
+
+@respx.mock
 async def test_changed_etag_writes_again(tmp_path: Path) -> None:
     _, write = _paperless_ui()
     reader, clock = Reader(_prefs("de", "dark", "e1"), _prefs("en", "light", "e2")), Clock()

@@ -10,8 +10,11 @@ values over to the person's Paperless settings:
    ``ExchangeClient``, the only place that builds exchange requests. The client
    authenticates with ``private_key_jwt`` (``mcp_app.client_key``).
 2. The kit's ``PreferencesClient`` reads the person's preferences with their
-   ``etag``. An etag already applied for this person ends the sync, and so does
-   a record the person never saved: it holds the platform's defaults only.
+   ``etag``. A record the person never saved ends the sync: it holds the
+   platform's defaults only. So do a language and appearance already applied for
+   this person: a record also changes for other reasons (notifications, welcome
+   hints), and that must not replace what they set inside Paperless. What was
+   applied is kept in memory.
 3. Otherwise the person's own ``/api/ui_settings/`` in Paperless is read, the
    two values are merged in, and the whole settings object is written back as
    that person (Paperless replaces the stored object on every write, so the
@@ -129,7 +132,8 @@ def kit_reader(
 @dataclass
 class _Person:
     checked_at: float
-    etag: str | None = None
+    # Language and appearance last applied.
+    choice: tuple[str, str] | None = None
 
 
 def ui_settings_changes(
@@ -237,10 +241,10 @@ class PrefsSync:
         await self.wait()
 
     async def _run(self, claims: OIDCClaims, token: str, correlation_id: str) -> None:
-        etag: str | None = None
+        choice: tuple[str, str] | None = None
         reason = "applied"
         try:
-            etag = await self._sync(claims, token, correlation_id)
+            choice = await self._sync(claims, token, correlation_id)
         except _Skip as skip:
             reason = skip.reason
         except asyncio.CancelledError:
@@ -250,20 +254,22 @@ class PrefsSync:
             reason = f"failed ({type(exc).__name__})"
         finally:
             self._running.discard(claims.sub)
-            self._remember(claims.sub, etag)
+            self._remember(claims.sub, choice)
             # Fixed reasons only: never a token, a value or the person's name.
             logger.info("preference sync: %s correlation_id=%s", reason, correlation_id)
 
-    def _remember(self, sub: str, etag: str | None) -> None:
+    def _remember(self, sub: str, choice: tuple[str, str] | None) -> None:
         person = self._people.pop(sub, None) or _Person(checked_at=0.0)
         person.checked_at = self._clock()
-        if etag is not None:
-            person.etag = etag
+        if choice is not None:
+            person.choice = choice
         self._people[sub] = person
         while len(self._people) > MAX_PEOPLE:
             self._people.popitem(last=False)
 
-    async def _sync(self, claims: OIDCClaims, token: str, correlation_id: str) -> str:
+    async def _sync(
+        self, claims: OIDCClaims, token: str, correlation_id: str
+    ) -> tuple[str, str]:
         try:
             prefs = await asyncio.to_thread(self._read, token, correlation_id)
         except ExchangeError as exc:
@@ -272,11 +278,12 @@ class PrefsSync:
             raise _Skip(f"preference store refused ({exc.reason})") from None
         if prefs.etag == NEVER_SAVED:
             raise _Skip("nothing saved")
+        choice = (prefs.locale, prefs.appearance)
         person = self._people.get(claims.sub)
-        if person is not None and person.etag == prefs.etag:
+        if person is not None and person.choice == choice:
             raise _Skip("unchanged")
         await self._apply(claims, correlation_id, prefs)
-        return prefs.etag
+        return choice
 
     async def _apply(self, claims: OIDCClaims, correlation_id: str, prefs: Preferences) -> None:
         async with self._paperless(str(claims.preferred_username), correlation_id) as client:
