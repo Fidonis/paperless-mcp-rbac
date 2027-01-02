@@ -7,19 +7,21 @@ values over to the person's Paperless settings:
 1. On the first call of a person within a session window
    (``PREFS_SESSION_WINDOW``, 15 minutes by default) the person's verified token
    is exchanged for the audience ``papaia-prefs`` through the kit's
-   ``ExchangeClient``, the only place that builds exchange requests.
-2. ``GET /api/v1/preferences/me`` returns the person's preferences with an
+   ``ExchangeClient``, the only place that builds exchange requests. The client
+   authenticates with ``private_key_jwt`` (``mcp_app.client_key``).
+2. The kit's ``PreferencesClient`` reads the person's preferences with their
    ``etag``. An etag already applied for this person ends the sync.
 3. Otherwise the person's own ``/api/ui_settings/`` in Paperless is read, the
    two values are merged in, and the whole settings object is written back as
    that person (Paperless replaces the stored object on every write, so the
    person's other settings are kept by sending them back unchanged). Nothing is
-   written when Paperless already shows the chosen values.
+   written when Paperless already shows the chosen values. Each write is one
+   ``papaia.audit/1`` row with the names of the changed fields, never a value.
 
 Mapping: ``locale`` ``de`` and ``en`` become Paperless' ``de-de`` and ``en-us``;
 ``browser`` leaves the Paperless language as it is. ``appearance`` ``light`` and
 ``dark`` switch the system setting off and dark mode off or on; ``system``
-switches the system setting on.
+switches the system setting on. Paperless keeps no time zone per user.
 
 The sync runs beside the call, never in its way: it is started in the
 background, at most one per person at a time, with short timeouts, and every
@@ -40,27 +42,29 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
-from papaia_kit.correlation import correlation_headers
-from papaia_kit.exchange import ClientSecret, ExchangeClient, PrivateKeyJwt
+from papaia_kit.exchange import ExchangeClient, ExchangeError, PrivateKeyJwt
+from papaia_kit.exchange.transport import Transport
+from papaia_kit.ui.prefs import JsonTransport, Preferences, PreferencesClient, PreferencesError
 
 from auth.models import OIDCClaims
 from config import Settings
 
+from . import client_key
+from .audit import AuditTrail
+from .operations import outcome_of
+
 logger = logging.getLogger(__name__)
 
 PREFS_AUDIENCE = "papaia-prefs"
-PREFS_PATH = "/api/v1/preferences/me"
 UI_SETTINGS_PATH = "/api/ui_settings/"
+AUDIT_OPERATION = "apply_preferences"
 # The value sets of the preference store (papaia-me, prefs.model).
 LOCALES = {"de": "de-de", "en": "en-us"}
 APPEARANCES = ("light", "dark", "system")
 MAX_PEOPLE = 10_000
 
-# exchange(subject_token, correlation_id) -> access token for papaia-prefs.
-Exchanger = Callable[[str, str], str]
+# read(subject_token, correlation_id) -> the person's preferences.
+Reader = Callable[[str, str], Preferences]
 # paperless(username, correlation_id) -> a Paperless client acting as that person.
 PaperlessFactory = Callable[[str, str], AbstractAsyncContextManager[httpx.AsyncClient]]
 
@@ -75,87 +79,43 @@ class _Skip(Exception):  # noqa: N818 - an internal signal with a fixed reason
         self.reason = reason
 
 
-# ---------------------------------------------------------------------------
-# Client authentication for the exchange
-# ---------------------------------------------------------------------------
-
-
-class KeyFileSigner:
-    """Signs the client assertion with the private key of a PEM file (RS256 or ES256)."""
-
-    def __init__(self, path: str, kid: str) -> None:
-        try:
-            key = serialization.load_pem_private_key(Path(path).read_bytes(), password=None)
-        except (OSError, ValueError, TypeError) as exc:
-            # The file's content never appears in a message.
-            raise PrefsConfigError(
-                f"PREFS_CLIENT_KEY_FILE cannot be read as a PEM private key ({type(exc).__name__})"
-            ) from None
-        if isinstance(key, rsa.RSAPrivateKey):
-            self._alg = "RS256"
-        elif isinstance(key, ec.EllipticCurvePrivateKey) and isinstance(key.curve, ec.SECP256R1):
-            self._alg = "ES256"
-        else:
-            raise PrefsConfigError("PREFS_CLIENT_KEY_FILE must hold an RSA or a P-256 key")
-        self._key = key
-        self._kid = kid
-
-    @property
-    def alg(self) -> str:
-        return self._alg
-
-    @property
-    def kid(self) -> str:
-        return self._kid
-
-    def sign(self, signing_input: bytes) -> bytes:
-        if isinstance(self._key, rsa.RSAPrivateKey):
-            return self._key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-        assert isinstance(self._key, ec.EllipticCurvePrivateKey)
-        # JWS wants the raw r || s form, not DER.
-        r, s = decode_dss_signature(self._key.sign(signing_input, ec.ECDSA(hashes.SHA256())))
-        return r.to_bytes(32, "big") + s.to_bytes(32, "big")
-
-
-def _read_secret(path: str) -> str:
-    try:
-        return Path(path).read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise PrefsConfigError(
-            f"PREFS_CLIENT_SECRET_FILE cannot be read ({type(exc).__name__})"
-        ) from None
-
-
-def kit_exchanger(settings: Settings) -> Exchanger:
-    """The exchange through the kit's ``ExchangeClient``; refuses what the kit refuses.
+def kit_reader(
+    settings: Settings,
+    *,
+    exchange_transport: Transport | None = None,
+    prefs_transport: JsonTransport | None = None,
+) -> Reader:
+    """Exchange and read through the kit; refuses what the kit refuses.
 
     This server receives tokens of other clients (the chat, the workplace) with
     its own audience, so it exchanges them as a chain: ``papaia-prefs`` is its
-    one declared downstream audience.
+    one declared downstream audience. The transports replace the network (tests).
     """
-    auth: PrivateKeyJwt | ClientSecret
-    if settings.prefs_client_key_file is not None:
-        auth = PrivateKeyJwt(
-            KeyFileSigner(settings.prefs_client_key_file, str(settings.prefs_client_key_id))
-        )
-    else:
-        auth = ClientSecret(_read_secret(str(settings.prefs_client_secret_file)))
     try:
-        client = ExchangeClient(
+        key = client_key.load(Path(str(settings.prefs_client_key_file)))
+        exchange = ExchangeClient(
             token_endpoint=str(settings.prefs_token_endpoint),
             client_id=settings.prefs_client_id,
-            auth=auth,
+            auth=PrivateKeyJwt(key),
             downstream=[PREFS_AUDIENCE],
             timeout=settings.prefs_http_timeout,
+            transport=exchange_transport,
         )
+        store = PreferencesClient(
+            str(settings.prefs_url),
+            transport=prefs_transport,
+            timeout=settings.prefs_http_timeout,
+        )
+    except client_key.ClientKeyError as exc:
+        raise PrefsConfigError(f"PREFS_CLIENT_KEY_FILE: {exc}") from None
     except (TypeError, ValueError) as exc:
-        raise PrefsConfigError(f"token exchange client refused by the kit: {exc}") from None
+        raise PrefsConfigError(f"refused by the kit: {exc}") from None
 
-    def exchange(subject_token: str, correlation_id: str) -> str:
-        token = client.exchange(subject_token, PREFS_AUDIENCE, correlation_id=correlation_id)
-        return token.access_token
+    def read(subject_token: str, correlation_id: str) -> Preferences:
+        token = exchange.exchange(subject_token, PREFS_AUDIENCE, correlation_id=correlation_id)
+        return store.get(token.access_token, correlation_id=correlation_id)
 
-    return exchange
+    return read
 
 
 # ---------------------------------------------------------------------------
@@ -194,21 +154,17 @@ class PrefsSync:
     def __init__(
         self,
         *,
-        prefs_url: str,
-        exchanger: Exchanger,
+        reader: Reader,
         paperless: PaperlessFactory,
+        audit: AuditTrail,
         session_window: float = 900.0,
-        http_timeout: float = 5.0,
         clock: Callable[[], float] = time.monotonic,
-        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._prefs_url = prefs_url.rstrip("/")
-        self._exchange = exchanger
+        self._read = reader
         self._paperless = paperless
+        self._audit = audit
         self._window = session_window
-        self._timeout = http_timeout
         self._clock = clock
-        self._transport = transport
         self._people: OrderedDict[str, _Person] = OrderedDict()
         self._running: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
@@ -218,25 +174,29 @@ class PrefsSync:
         cls,
         settings: Settings,
         paperless: PaperlessFactory,
-        exchanger: Exchanger | None = None,
+        audit: AuditTrail,
+        reader: Reader | None = None,
     ) -> PrefsSync | None:
-        """The sync of the settings, None while PREFS_URL is unset.
+        """The sync of the settings, None while it is off.
 
-        Raises :class:`PrefsConfigError` when the sync is switched on but the
-        exchange cannot be set up, so the server does not start with a feature
-        the operator asked for silently off.
+        Off while PREFS_URL is unset, and off with one warning when the client
+        cannot be set up (no key yet, an unusable key or address): the tools
+        work without it.
         """
         if settings.prefs_url is None:
             return None
-        sync = cls(
-            prefs_url=settings.prefs_url,
-            exchanger=exchanger or kit_exchanger(settings),
-            paperless=paperless,
-            session_window=float(settings.prefs_session_window),
-            http_timeout=settings.prefs_http_timeout,
-        )
+        try:
+            reader = reader or kit_reader(settings)
+        except PrefsConfigError as exc:
+            logger.warning("language and appearance are not applied: %s", exc)
+            return None
         logger.info("language and appearance are taken from the preference store")
-        return sync
+        return cls(
+            reader=reader,
+            paperless=paperless,
+            audit=audit,
+            session_window=float(settings.prefs_session_window),
+        )
 
     def schedule(
         self, claims: OIDCClaims, token: str | None, correlation_id: str
@@ -254,7 +214,7 @@ class PrefsSync:
                 return None
             self._running.add(sub)
             task = asyncio.get_running_loop().create_task(
-                self._run(sub, claims.preferred_username, token, correlation_id)
+                self._run(claims, token, correlation_id)
             )
         except Exception as exc:
             logger.warning("preference sync not started (%s)", type(exc).__name__)
@@ -273,11 +233,11 @@ class PrefsSync:
             task.cancel()
         await self.wait()
 
-    async def _run(self, sub: str, username: str, token: str, correlation_id: str) -> None:
+    async def _run(self, claims: OIDCClaims, token: str, correlation_id: str) -> None:
         etag: str | None = None
         reason = "applied"
         try:
-            etag = await self._sync(sub, username, token, correlation_id)
+            etag = await self._sync(claims, token, correlation_id)
         except _Skip as skip:
             reason = skip.reason
         except asyncio.CancelledError:
@@ -286,8 +246,8 @@ class PrefsSync:
         except Exception as exc:
             reason = f"failed ({type(exc).__name__})"
         finally:
-            self._running.discard(sub)
-            self._remember(sub, etag)
+            self._running.discard(claims.sub)
+            self._remember(claims.sub, etag)
             # Fixed reasons only: never a token, a value or the person's name.
             logger.info("preference sync: %s correlation_id=%s", reason, correlation_id)
 
@@ -300,55 +260,83 @@ class PrefsSync:
         while len(self._people) > MAX_PEOPLE:
             self._people.popitem(last=False)
 
-    async def _sync(self, sub: str, username: str, token: str, correlation_id: str) -> str:
+    async def _sync(self, claims: OIDCClaims, token: str, correlation_id: str) -> str:
         try:
-            access_token = await asyncio.to_thread(self._exchange, token, correlation_id)
-        except Exception as exc:
-            reason = getattr(exc, "reason", type(exc).__name__)
-            raise _Skip(f"exchange refused ({reason})") from None
-        prefs = await self._read_prefs(access_token, correlation_id)
-        etag = prefs.get("etag")
-        if not isinstance(etag, str) or not etag:
-            raise _Skip("no etag")
-        person = self._people.get(sub)
-        if person is not None and person.etag == etag:
+            prefs = await asyncio.to_thread(self._read, token, correlation_id)
+        except ExchangeError as exc:
+            raise _Skip(f"exchange refused ({exc.reason})") from None
+        except PreferencesError as exc:
+            raise _Skip(f"preference store refused ({exc.reason})") from None
+        person = self._people.get(claims.sub)
+        if person is not None and person.etag == prefs.etag:
             raise _Skip("unchanged")
-        await self._apply(username, correlation_id, prefs.get("locale"), prefs.get("appearance"))
-        return etag
+        await self._apply(claims, correlation_id, prefs)
+        return prefs.etag
 
-    async def _read_prefs(self, access_token: str, correlation_id: str) -> dict[str, Any]:
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/json",
-            **correlation_headers(correlation_id),
-        }
-        async with httpx.AsyncClient(
-            timeout=self._timeout, follow_redirects=False, transport=self._transport
-        ) as client:
-            response = await client.get(self._prefs_url + PREFS_PATH, headers=headers)
-        if response.status_code != 200:
-            raise _Skip(f"preference store answered {response.status_code}")
-        body = response.json()
-        if not isinstance(body, dict):
-            raise _Skip("preference store answered no object")
-        return body
-
-    async def _apply(
-        self, username: str, correlation_id: str, locale: object, appearance: object
-    ) -> None:
-        async with self._paperless(username, correlation_id) as client:
+    async def _apply(self, claims: OIDCClaims, correlation_id: str, prefs: Preferences) -> None:
+        async with self._paperless(str(claims.preferred_username), correlation_id) as client:
             response = await client.get(UI_SETTINGS_PATH)
             if response.status_code != 200:
                 raise _Skip(f"paperless answered {response.status_code} to the read")
             body = response.json()
-            current = body.get("settings") if isinstance(body, dict) else None
+            if not isinstance(body, dict):
+                raise _Skip("paperless answered no object")
+            current = body.get("settings")
             if current is None:
                 current = {}
             if not isinstance(current, dict):
                 raise _Skip("paperless settings are no object")
-            merged = ui_settings_changes(current, locale, appearance)
+            merged = ui_settings_changes(current, prefs.locale, prefs.appearance)
             if merged is None:
                 return
-            response = await client.post(UI_SETTINGS_PATH, json={"settings": merged})
-            if response.status_code not in (200, 201):
-                raise _Skip(f"paperless answered {response.status_code} to the write")
+            fields = [
+                f"ui_settings.{name}"
+                for name in ("language", "dark_mode")
+                if merged.get(name) != current.get(name)
+            ]
+            user = body.get("user")
+            user_id = user.get("id") if isinstance(user, dict) else None
+            outcome: tuple[str, str | None] = ("error", "cancelled")
+            try:
+                response = await client.post(UI_SETTINGS_PATH, json={"settings": merged})
+                response.raise_for_status()
+                outcome = outcome_of(None)
+            except httpx.HTTPStatusError as exc:
+                outcome = outcome_of(exc)
+                raise _Skip(
+                    f"paperless answered {exc.response.status_code} to the write"
+                ) from None
+            except Exception as exc:
+                outcome = outcome_of(exc)
+                raise
+            finally:
+                await asyncio.shield(
+                    self._record(claims, correlation_id, outcome, fields, user_id)
+                )
+
+    async def _record(
+        self,
+        claims: OIDCClaims,
+        correlation_id: str,
+        outcome: tuple[str, str | None],
+        fields: list[str],
+        user_id: object,
+    ) -> None:
+        """One row per write: the names of the changed fields, never their values."""
+        try:
+            row = self._audit.row(
+                claims,
+                correlation_id=correlation_id,
+                operation=AUDIT_OPERATION,
+                effect="write",
+                result=outcome[0],
+                error_code=outcome[1],
+                object_ref=(
+                    {"type": "user", "id": str(user_id)} if isinstance(user_id, int) else None
+                ),
+                data_class="internal",
+                objects=fields,
+            )
+            await self._audit.record(row)
+        except Exception as exc:
+            logger.error("audit row not written (%s)", type(exc).__name__)

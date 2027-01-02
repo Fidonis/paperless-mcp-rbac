@@ -1,5 +1,8 @@
 """The server's ``papaia.audit/1`` rows: one per tool call.
 
+A write of the preference sync (``mcp_app.prefs``) is a row of its own, the
+operation ``apply_preferences``.
+
 Every call of an operation of ``paperless.documents`` writes exactly one row
 with ``role: server`` and ``event: operation``: ``allowed`` when Paperless
 answered, ``denied`` when the request was refused as given (invalid input, no
@@ -32,7 +35,7 @@ import logging
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, TextIO
@@ -172,6 +175,7 @@ class AuditTrail:
         duration_ms: int | None = None,
         data_class: str | None = None,
         now: float | None = None,
+        objects: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         moment = time.time() if now is None else now
         row: dict[str, Any] = {
@@ -192,8 +196,14 @@ class AuditTrail:
             row["object_ref"] = dict(object_ref)
         if data_class is not None:
             row["data_class"] = data_class
+        detail: dict[str, Any] = {}
         if duration_ms is not None:
-            row["detail"] = {"duration_ms": max(0, duration_ms)}
+            detail["duration_ms"] = max(0, duration_ms)
+        if objects:
+            # Names of what was written, never a value.
+            detail["objects"] = list(objects)
+        if detail:
+            row["detail"] = detail
         return row
 
     async def record(self, row: Mapping[str, Any]) -> None:

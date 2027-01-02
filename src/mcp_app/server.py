@@ -21,7 +21,7 @@ from paperless.retention import RetentionTable
 from .audit import AuditTrail
 from .middleware import OIDCAuthMiddleware
 from .personal import PersonalArea
-from .prefs import Exchanger, PrefsSync
+from .prefs import PrefsSync, Reader
 from .tools import paperless_factory, register_tools
 
 logger = logging.getLogger(__name__)
@@ -43,12 +43,12 @@ def create_app(
     settings: Settings,
     *,
     audit: AuditTrail | None = None,
-    prefs_exchanger: Exchanger | None = None,
+    prefs_reader: Reader | None = None,
 ) -> Starlette:
     """Build the ASGI app: MCP routes + auth middleware + /healthz and /health.
 
     Starting the app starts the audit delivery loop; stopping it stops the loop
-    and the preference syncs still running. ``audit`` and ``prefs_exchanger``
+    and the preference syncs still running. ``audit`` and ``prefs_reader``
     replace what the settings would build (tests).
 
     ``app.state.personal_area`` holds the personal area's app, which ``main``
@@ -90,7 +90,7 @@ def create_app(
         logger.info("OIDC_REQUIRED_ROLES is empty: tool calls are not checked for a role")
     trail = audit or AuditTrail.from_settings(settings, catalog_id())
     prefs = PrefsSync.from_settings(
-        settings, paperless_factory(settings, gate_secret), prefs_exchanger
+        settings, paperless_factory(settings, gate_secret), trail, prefs_reader
     )
     register_tools(mcp, settings, gate_secret, audit=trail, prefs=prefs)
 

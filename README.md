@@ -67,6 +67,7 @@ src/                       # uv project: the FastMCP server
     server.py              # FastMCP instance + Starlette app wiring (lifespan: audit delivery)
     audit.py               # papaia.audit/1 rows: standard error copy, outbox, delivery
     prefs.py               # language and appearance from the preference store
+    client_key.py          # the client's private key and its public key set
     middleware.py          # ASGI auth middleware: validate OIDC, attach claims
     operations.json        # declared operations: names, effects, input schemas
     operations.py          # declared tools: schema check before every call
@@ -95,6 +96,7 @@ tests/
   test_retention.py        # retention check of delete_document, retention in get_document_metadata
   test_audit.py            # one row per call, outcomes, outbox, delivery, start-up
   test_prefs.py            # preference sync: mapping, window, etag, merge, failures
+  test_client_key.py       # client key: generation, public set, refusals, command
   test_personal.py         # personal area: who may call, counts, export, step-up, TLS
   test_kit_lock.py         # kit.lock, vendor/ and src/uv.lock name the same wheel
 ```
@@ -160,8 +162,7 @@ Important variables:
 | `PREFS_URL` | — (unset) | Preference store, e.g. `http://prefs:8080`; unset: no preference sync |
 | `PREFS_TOKEN_ENDPOINT` | — | Token endpoint of the realm, for the token exchange; required with `PREFS_URL` |
 | `PREFS_CLIENT_ID` | `mcp-paperless` | Client that exchanges the person's token |
-| `PREFS_CLIENT_KEY_FILE`, `PREFS_CLIENT_KEY_ID` | — | Private key (RSA or P-256, PEM) and its `kid` for `private_key_jwt` |
-| `PREFS_CLIENT_SECRET_FILE` | — | Client secret instead of the key (fallback); exactly one of key and secret |
+| `PREFS_CLIENT_KEY_FILE` | — | Private key of the client (P-256, PEM) for `private_key_jwt`, made by `python -m mcp_app.client_key`; required with `PREFS_URL` |
 | `PREFS_SESSION_WINDOW` | `900` | Seconds between two syncs of one person |
 | `PREFS_HTTP_TIMEOUT` | `5` | Timeout of the exchange and of the preference store, in seconds |
 
@@ -511,11 +512,14 @@ own Paperless settings:
 1. On the first call of a person within `PREFS_SESSION_WINDOW`, the person's token is
    exchanged for the audience `papaia-prefs` (RFC 8693, through the kit's exchange
    client, which declares `papaia-prefs` as the one downstream audience of this server).
+   The server's client authenticates with `private_key_jwt`.
 2. `GET /api/v1/preferences/me` returns `locale`, `appearance` and an `etag`. An etag
    already applied for the person ends the sync.
 3. The person's `/api/ui_settings/` is read, the two values are merged in, and the whole
    object is written back as that person, so every other setting (saved views,
    dashboard) stays. Nothing is written when Paperless already shows the chosen values.
+   Each write is one audit row (`apply_preferences`) with the names of the changed
+   fields, never their values.
 
 | Preference | Paperless setting |
 |---|---|
@@ -526,13 +530,29 @@ own Paperless settings:
 
 The sync runs beside the call: it never delays or fails a tool call, runs at most once
 per person at a time, skips service accounts (no `sid`), and logs fixed reasons only.
-Paperless applies the language at the next page load.
+Paperless applies the language at the next page load. It keeps no time zone per user, so
+the person's time zone is not applied.
 
-The exchange needs a client that the realm and the kit's naming register allow to
-exchange tokens. papaia-kit 0.4.0 registers `mcp-paperless` as a bearer-only client
-without token exchange, so with `PREFS_URL` set and `PREFS_CLIENT_ID=mcp-paperless` the
-server refuses to start with the kit's reason. Leave `PREFS_URL` unset until the
-platform allows the exchange.
+### The client key
+
+The exchange needs a key of the server's own and an approval on the platform
+(papaia 1.17.0 or later):
+
+1. Make the key where the server runs, before the server starts:
+
+   ```bash
+   python -m mcp_app.client_key --key <private folder>/client.key --jwks <published folder>/jwks.json
+   ```
+
+   A missing key is made (P-256, mode 0600) and an existing one is never replaced. The
+   public key set is written when it differs. In a one-shot step that runs as root,
+   `--owner 999:999` hands the key and its folder to the server's account.
+2. Declare the public set as `client_keys` of the add-on and approve the pairing of
+   `mcp-paperless` with `papaia-prefs` (effect `r`). The platform's realm sync then sets
+   up the client with that key.
+
+The private key stays with the server. Without a usable key the server logs one warning
+and runs without the sync. A refused exchange is logged and the tools work as before.
 
 ## Security
 
