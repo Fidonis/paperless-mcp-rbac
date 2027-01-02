@@ -15,7 +15,6 @@ from papaia_kit.audit.outbox import OutboxError
 
 from config import get_settings
 from mcp_app import personal
-from mcp_app.prefs import PrefsConfigError
 from mcp_app.server import create_app
 
 
@@ -44,7 +43,7 @@ def main() -> None:
 
     try:
         app = create_app(settings)
-    except (PrefsConfigError, OutboxError, ValueError) as exc:
+    except (OutboxError, ValueError) as exc:
         # The messages name settings and causes, never a secret or a key.
         log.error("cannot start: %s", exc)
         sys.exit(2)

@@ -82,14 +82,12 @@ class Settings(BaseSettings):
     # window exchanges the person's token for the audience papaia-prefs, reads
     # the person's preferences and, when they changed, writes the person's own
     # Paperless UI settings. The exchange authenticates this server's client
-    # with a private key (PREFS_CLIENT_KEY_FILE, PREFS_CLIENT_KEY_ID) or a
-    # client secret (PREFS_CLIENT_SECRET_FILE).
+    # with its private key (PREFS_CLIENT_KEY_FILE), which
+    # `python -m mcp_app.client_key` makes.
     prefs_url: str | None = None
     prefs_token_endpoint: str | None = None
     prefs_client_id: str = "mcp-paperless"
     prefs_client_key_file: str | None = None
-    prefs_client_key_id: str | None = None
-    prefs_client_secret_file: str | None = None
     prefs_session_window: int = Field(default=900, ge=1)
     prefs_http_timeout: float = Field(default=5.0, gt=0, le=30)
 
@@ -103,8 +101,6 @@ class Settings(BaseSettings):
         "prefs_url",
         "prefs_token_endpoint",
         "prefs_client_key_file",
-        "prefs_client_key_id",
-        "prefs_client_secret_file",
         "me_tls_dir",
         mode="before",
     )
@@ -160,16 +156,16 @@ class Settings(BaseSettings):
     def _prefs_complete(self) -> Settings:
         if self.prefs_url is None:
             return self
-        if self.prefs_token_endpoint is None:
-            raise ValueError("PREFS_URL needs PREFS_TOKEN_ENDPOINT")
-        key = self.prefs_client_key_file is not None
-        secret = self.prefs_client_secret_file is not None
-        if key == secret:
-            raise ValueError(
-                "PREFS_URL needs exactly one of PREFS_CLIENT_KEY_FILE and PREFS_CLIENT_SECRET_FILE"
+        missing = sorted(
+            name
+            for name, value in (
+                ("PREFS_TOKEN_ENDPOINT", self.prefs_token_endpoint),
+                ("PREFS_CLIENT_KEY_FILE", self.prefs_client_key_file),
             )
-        if key and self.prefs_client_key_id is None:
-            raise ValueError("PREFS_CLIENT_KEY_FILE needs PREFS_CLIENT_KEY_ID")
+            if value is None
+        )
+        if missing:
+            raise ValueError(f"PREFS_URL needs {', '.join(missing)}")
         return self
 
 
